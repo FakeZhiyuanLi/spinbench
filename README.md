@@ -30,7 +30,7 @@ node spinbench.mjs run --api openai --model MODEL --limit 2
 
 - One reply per puzzle, and no tools.
 - An illegal placement ends the answer. The placements before it count.
-- A reply over 128,000 output tokens, thinking included, scores 0.
+- No limit on tokens. The results show how many each model used.
 
 The 50 puzzles here are public, so a model may have seen them. For a score on unseen ones, there are
 [200 private puzzles](https://spinbench.betanine.dev/submit.html).

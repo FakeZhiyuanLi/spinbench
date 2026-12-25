@@ -20,9 +20,6 @@ export interface ReplyScore {
   readonly problem: string | null;
 }
 
-/** The most output tokens a reply may use, thinking included. One over it scores 0, on the website too (scripts/build-site.ts). */
-export const OUTPUT_LIMIT = 128_000;
-
 /** The longest reply the server takes (src/submit.ts). */
 export const MAX_TEXT = 64 * 1024;
 

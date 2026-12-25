@@ -9,8 +9,8 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ask, checkLogin, claudeCodeLimit, FatalError, isLocal, NoReply, Transient, type Heard, type Reply, type Target } from "./providers";
-import { MAX_TEXT, OUTPUT_LIMIT, scoreReply, type RunnerPuzzle } from "./score";
+import { ask, checkLogin, FatalError, isLocal, NoReply, Transient, type Heard, type Reply, type Target } from "./providers";
+import { MAX_TEXT, scoreReply, type RunnerPuzzle } from "./score";
 
 export interface RunnerData {
   readonly version: string;
@@ -21,7 +21,7 @@ export interface RunnerData {
   readonly head: string;
   readonly puzzles: readonly RunnerPuzzle[];
   /** The website's rows, on the same puzzles. */
-  readonly leaderboard: readonly { readonly name: string; readonly attack: number }[];
+  readonly leaderboard: readonly { readonly name: string; readonly attack: number; /** Output tokens, thinking included; none for a program. */ readonly tokens?: number }[];
   /** The website's own runs on the private puzzles of the same set: totals only, most attack first. */
   readonly privateRuns: readonly { readonly name: string; readonly effort: string; readonly attack: number; readonly puzzles: number }[];
 }
@@ -51,8 +51,9 @@ Instructions for people and agents: ${DATA.site}/agent.txt
 
    --limit N        stop at N puzzles in all; a later run continues from there
    --effort LEVEL   reasoning effort, passed on as it is (default: the provider's)
-   --max-tokens N   output limit for each reply (default: the provider's, or ${OUTPUT_LIMIT} for anthropic).
-                    A reply over ${OUTPUT_LIMIT} output tokens, thinking included, scores 0
+   --max-tokens N   the most a reply may write, thinking included (default: the provider's;
+                    many local servers cut replies at a small one). SpinBench sets no limit:
+                    the tokens used are shown beside the score
    --jobs N         prompts at a time (default ${JOBS})
    --timeout MIN    minutes for one reply (default 60)
    --out DIR        folder for the results
@@ -113,11 +114,7 @@ function whole(opt: Map<string, string>, k: string, max: number): number | undef
   if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > max) throw new Stop(`--${k} must be a whole number from 1 to ${max}`);
   return Number(v);
 }
-function maxTokens(opt: Map<string, string>): number | undefined {
-  const n = whole(opt, "max-tokens", Number.MAX_SAFE_INTEGER);
-  if (n && n > OUTPUT_LIMIT) throw new Stop(`--max-tokens can be ${OUTPUT_LIMIT} at most: a longer reply scores 0`);
-  return n;
-}
+const maxTokens = (opt: Map<string, string>): number | undefined => whole(opt, "max-tokens", Number.MAX_SAFE_INTEGER);
 
 // ------------------------------------------------------------------ files
 
@@ -367,16 +364,15 @@ const span = (s: number) => (s < 5400 ? `${Math.max(1, Math.round(s / 60))} minu
 
 function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, s: Settings | null): void {
   const jobs = [...answers.values()].pop()?.jobs ?? 1;
-  const limit = s?.api === "claude-code" ? claudeCodeLimit(s) : s?.maxTokens;
+  const limit = s?.maxTokens;
   const rows = PUZZLES.filter((p) => answers.has(p.id)).map((p) => {
     const a = answers.get(p.id)!;
-    if ((a.tokensOut ?? 0) > OUTPUT_LIMIT) return { id: p.id, pieces: p.pieces, attack: 0, placed: 0, problem: `over ${OUTPUT_LIMIT / 1000}k output tokens`, cut: true, over: true };
     const r = scoreReply(p, a.text);
     // A cut-off reply without an answer is the model running out of room, not a format slip.
     // Over 64 KB the thinking is in the reply, and more room would not help.
     const room = Math.min(a.tokensOut || Infinity, limit ?? Infinity);
     const problem = r.problem && !r.placed && a.text.length <= MAX_TEXT && /length|max_tokens|max_output/i.test(a.stop ?? "") ? `hit the output limit${room < Infinity ? ` of ${big(room)} tokens` : ""} before answering${a.circles ? ", its thinking going in circles" : ""}` : r.problem;
-    return { id: p.id, pieces: p.pieces, attack: r.attack, placed: r.placed, problem, cut: problem !== r.problem, over: false };
+    return { id: p.id, pieces: p.pieces, attack: r.attack, placed: r.placed, problem, cut: problem !== r.problem };
   }).sort((a, b) => a.pieces - b.pieces || a.id.localeCompare(b.id));
   if (!rows.length) { say("No answers yet."); return; }
   const wide = Math.max(...rows.map((r) => r.id.length));
@@ -387,21 +383,22 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   const name = s?.model ?? "Your model";
   const attack = sum(rows.map((r) => r.attack)), full = rows.length === PUZZLES.length;
   if (full) {
-    say(`Attack sent on the ${PUZZLES.length} public puzzles, one reply each:`);
-    const table = [...DATA.leaderboard, { name, attack, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
-    for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
+    say(`Attack sent on the ${PUZZLES.length} public puzzles, one reply each, and the output tokens it took:`);
+    // A total with replies left out would look cheaper than it was.
+    const counts = rows.map((r) => tokensOf(answers.get(r.id)!)), tokens = counts.includes(null) ? undefined : sum(counts as number[]);
+    const table = [...DATA.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
+    for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${(r.tokens ? big(r.tokens) : "-").padStart(5)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
     say("  One try per puzzle, so small gaps mean little.");
   } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles. Not comparable until all are answered.`);
   say(`Legal to the end: ${rows.filter((r) => !r.problem).length} of ${rows.length}.`);
 
-  const cut = rows.filter((r) => r.cut).length, long = rows.some((r) => r.over);
+  const cut = rows.filter((r) => r.cut).length;
   if (cut && cut * 2 >= rows.length) {
     // Long puzzles need the most room: when only they were cut off, the rest can still go well.
     const short = rows.some((r) => r.cut && r.pieces <= 8), most = !full && cut * 2 > rows.length && short;
-    say(`${cut} of ${rows.length} replies used all their room${long ? "" : " without an answer"}.${most ? " The rest would probably go the same way." : short ? "" : cut === 1 ? " That was a long puzzle, which needs the most." : " Those were long puzzles, which need the most."} What can help, each in a new folder (--out NEW):`);
-    // The most output a cut-off reply had stands in for a limit that nobody set.
-    const had = limit ?? Math.max(0, ...rows.filter((r) => r.cut && !r.over).map((r) => answers.get(r.id)!.tokensOut ?? 0));
-    if (rows.some((r) => r.cut && !r.over) && had < OUTPUT_LIMIT && s?.api !== "claude-code" && !(s?.api === "anthropic" && !s.maxTokens)) say("  more room: a larger --max-tokens, and on a local server a larger context. Many local servers cut replies at a small default");
+    say(`${cut} of ${rows.length} replies used all their room without an answer.${most ? " The rest would probably go the same way." : short ? "" : cut === 1 ? " That was a long puzzle, which needs the most." : " Those were long puzzles, which need the most."} What can help, each in a new folder (--out NEW):`);
+    // Without --max-tokens these two gave the model all the room it has.
+    if (limit || (s?.api !== "claude-code" && s?.api !== "anthropic")) say("  more room: a larger --max-tokens if the model allows it, and on a local server a larger context. Many local servers cut replies at a small default");
     if (!/^(?:none|off|minimal|low)$/.test(s?.effort ?? "")) say("  less thinking: a lower --effort, by a name the model has. Some local servers ignore it or take another level instead: it worked only if the tokens go down");
     if (where && existsSync(join(where, "thinking.jsonl"))) say(`  what it was thinking: ${join(where, "thinking.jsonl")}`);
   }
@@ -429,7 +426,7 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
     // An answers file and some servers give no input count: then only the output is shown, because a part of the input would mislead.
     const known = used.every((x) => x.a.tokensIn);
     const both = (f: (count: (a: AnswerLine) => number) => number, sep: string) => `${known ? `${big(f(inn))} in${sep} ` : ""}${big(f(out))} out`;
-    if (used.length) say(`Tokens: ${both((c) => sum(used.map((x) => c(x.a))), ",")}.`);
+    if (used.length) say(`Tokens${uncounted ? `, for the ${used.length} with a count` : ""}: ${both((c) => sum(used.map((x) => c(x.a))), ",")}.`);
     else if (where) say("Tokens: not reported by this command or server.");
     if (used.length && left) say(`All ${all} public puzzles: very roughly ${both((c) => est(used, FEW, MANY, c), " and")}, judging by ${used.length === 1 ? "this one" : `these ${used.length}`}.`);
     const timed = rows.map((r) => ({ k: r.pieces, a: answers.get(r.id)! })).filter((x) => x.a.seconds);
@@ -438,7 +435,7 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   }
   if (where) {
     const file = join(where, "results.json");
-    writeWhole(file, JSON.stringify({ model: name, settings: s, attack: full ? attack : null, puzzles: rows.map(({ cut: _, over: __, ...r }) => r) }, null, 1) + "\n");
+    writeWhole(file, JSON.stringify({ model: name, settings: s, attack: full ? attack : null, puzzles: rows.map(({ cut: _, ...r }) => r) }, null, 1) + "\n");
     say(`Results: ${file}`);
   }
 }
@@ -500,7 +497,7 @@ async function newKey(opt: Map<string, string>): Promise<void> {
   // A local server may ignore the effort it is sent, so its own setting can be stated.
   const local = !!ran.baseUrl && isLocal(new URL(ran.baseUrl).hostname);
   for (const k of ["effort", "max-tokens"]) if (opt.has(k) && ran.api !== "cmd" && !(local && k === "effort")) throw new Stop(`--${k} comes from your public run`);
-  const effort = opt.get("effort") ?? ran.effort ?? "default", maxTokens = opt.get("max-tokens") ?? (ran.api === "claude-code" ? String(claudeCodeLimit(ran)) : String(ran.maxTokens ?? "default"));
+  const effort = opt.get("effort") ?? ran.effort ?? "default", maxTokens = opt.get("max-tokens") ?? String(ran.maxTokens ?? "default");
   if (local && !opt.has("build")) throw new Stop("--build is missing: the exact build of your local model, with its quantization, such as \"Q4_K_M, llama.cpp\"");
   const dir = resolve(opt.get("out") ?? `spinbench-private-${slug(model)}`);
   if (existsSync(dir)) throw new Stop(`${dir} exists already: use another --out`);
@@ -525,7 +522,7 @@ async function newKey(opt: Map<string, string>): Promise<void> {
   say(`Next, with the same options as your public run: node spinbench.mjs run --private ${quote(opt.get("out") ?? `spinbench-private-${slug(model)}`)} --api ... --model ...`);
 }
 
-interface Mine { state: string; model: string; deadline: string | null; published: boolean; score: { puzzles: number; answered: number; over: number; uncounted: number; legal: number; attack: number; byPieces: { pieces: number; puzzles: number; attack: number }[] } | null }
+interface Mine { state: string; model: string; deadline: string | null; published: boolean; score: { puzzles: number; answered: number; uncounted: number; tokens: number; legal: number; attack: number; byPieces: { pieces: number; puzzles: number; attack: number }[] } | null }
 const WORDS: Record<string, string> = { ready: "ready; the first download starts the 14 days", started: "open", scoring: "being scored now; ask again in a minute", done: "scored already", expired: "past its 14 days, or for an earlier set of puzzles (then get a new key)", revoked: "closed" };
 async function showMine(v: Mine): Promise<void> {
   say(`${v.model}: ${v.score ? "scored" : WORDS[v.state] ?? v.state}${v.state === "started" ? ` until ${v.deadline}` : ""}`);
@@ -544,31 +541,31 @@ async function showMine(v: Mine): Promise<void> {
     say(`Attack per puzzle: ${(s.attack / s.puzzles).toFixed(1)}.`);
     if (now?.set) say(`This runner is older than the private puzzles. For the website's own runs on them, see ${DATA.site}/submit.html`);
   }
-  say(`Answered ${s.answered}, legal to the end ${s.legal}.${s.over ? ` ${overWords(s.over)}` : ""}${s.uncounted ? ` ${uncountedWords(s.uncounted)}` : ""}`);
+  say(`Answered ${s.answered}, legal to the end ${s.legal}. ${s.uncounted ? uncountedWords(s.uncounted) : `Output tokens: ${big(s.tokens)}.`}`);
   say(v.published ? "It is listed on the website." : "It is not listed on the website. The owner decides what is listed.");
 }
 
-/** Null when the provider gave no count, or nonsense such as 0: the output limit cannot be applied then. */
+/** Null when the provider gave no count, or nonsense such as 0. */
 const tokensOf = (a: AnswerLine): number | null => (Number.isSafeInteger(a.tokensOut) && a.tokensOut! > 0 ? a.tokensOut! : null);
 const line = (a: AnswerLine) => JSON.stringify({ id: a.id, text: a.text, tokensOut: tokensOf(a) }) + "\n";
-const overWords = (n: number) => `${n} went over ${OUTPUT_LIMIT / 1000}k output tokens: ${n === 1 ? "it scores" : "they score"} 0.`;
-const uncountedWords = (n: number) => `${n} ${n === 1 ? "reply has" : "replies have"} no token count, so the ${OUTPUT_LIMIT / 1000}k limit was not checked for ${n === 1 ? "it" : "them"}.`;
+const uncountedWords = (n: number) => `${n} ${n === 1 ? "reply has" : "replies have"} no token count, so the total is not known.`;
 const sizeOf = (xs: readonly AnswerLine[]) => sum(xs.map((a) => Buffer.byteLength(line(a))));
 async function submit(dir: string, final: boolean, incomplete: boolean): Promise<void> {
   const key = keyOf(dir), file = join(dir, "prompts.jsonl");
   const all = readLines(join(dir, "answers.jsonl"), true), have = new Set(all.map((a) => a.id));
   if (!all.length) throw new Stop("no answers in this folder yet");
-  const long = all.filter((a) => a.text.length > MAX_TEXT), send = all.filter((a) => a.text.length <= MAX_TEXT);
+  // One over the limit goes without its text, because its tokens count in the total.
+  const long = all.filter((a) => a.text.length > MAX_TEXT), send = all.map((a) => (a.text.length > MAX_TEXT ? { ...a, text: "" } : a));
   if (long.length) say(long.length === 1 ? "1 reply is over 64 KB. The server does not take it, so it scores 0." : `${long.length} replies are over 64 KB. The server does not take them, so they score 0.`);
-  if (!send.length) throw new Stop("no reply is short enough to hand in");
+  if (long.length === all.length) throw new Stop("no reply is short enough to hand in");
   const size = sizeOf(send), mb = (n: number) => (n / 1024 / 1024).toFixed(1);
   if (size > MAX_BODY) throw new Stop(`the answers are ${mb(size)} MB together and the server takes ${mb(MAX_BODY)} MB. Nothing was used up`);
   const open = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter((l) => !have.has(JSON.parse(l).id)).length : 0;
   const todo = `${open === 1 ? "1 prompt was" : `${open} prompts were`} never answered and would score 0: run the "run --private" command again first`;
   if (final && open && !incomplete) throw new Stop(`${todo}. To hand in without them, add --incomplete. Nothing was used up`);
   const body = send.map(line).join("");
-  const c = (await api("answers?check=1", { key, body })) as { answered: number; missing: number; over: number; uncounted: number };
-  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}${c.over ? ` ${overWords(c.over)}` : ""}${c.uncounted ? ` ${uncountedWords(c.uncounted)}` : ""}`);
+  const c = (await api("answers?check=1", { key, body })) as { answered: number; missing: number; uncounted: number };
+  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}${c.uncounted ? ` ${uncountedWords(c.uncounted)}` : ""}`);
   if (!final) {
     say(open ? `${todo}. Nothing is used up yet.` : `Nothing is used up yet. To hand them in, once: node spinbench.mjs submit ${quote(dir)} --final`);
     return;

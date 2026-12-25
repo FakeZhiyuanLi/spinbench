@@ -73,7 +73,7 @@ export function runnerDataFrom(dir: string): Omit<RunnerData, "head"> {
   const s = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
   const rows = [...s.leaderboard, { name: "Greedy play (a simple bot)", ...s.greedy }].map((r: any) => {
     if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
-    return { name: r.name, attack: r.attack };
+    return { name: r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
   });
   const privateRuns = s.privateRuns.map((r: any) => ({ name: r.name, effort: r.effort, attack: r.attack, puzzles: r.puzzles }));
   return { version: s.built, set: s.set, site: `https://${s.site}`, puzzles, leaderboard: rows, privateRuns };

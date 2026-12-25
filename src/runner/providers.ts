@@ -13,7 +13,6 @@ import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OUTPUT_LIMIT } from "./score";
 
 export interface HttpTarget {
   readonly api: "openai" | "anthropic" | "chat";
@@ -255,13 +254,15 @@ async function askHttp(t: HttpTarget, prompt: string, heard: Heard): Promise<Rep
   return { text: stop === "refusal" ? "" : text, stop, tokensIn, tokensOut, model };
 }
 
+/** What a Claude model writes at most in one reply, when the provider does not say. No score depends on it. */
+const CLAUDE_MAX = 128_000;
 /** The most output tokens the model allows, as the provider lists it. */
 const limits = new Map<string, Promise<number>>();
 function anthropicLimit(t: HttpTarget): Promise<number> {
   const id = `${t.baseUrl} ${t.model}`;
   if (!limits.has(id)) {
     limits.set(id, fetch(`${t.baseUrl}/models/${encodeURIComponent(t.model)}`, { headers: { "anthropic-version": "2023-06-01", ...(t.key ? { "x-api-key": t.key } : {}) }, redirect: "error" })
-      .then(async (r) => (r.ok ? num(((await r.json()) as any)?.max_tokens) : null)).catch(() => null).then((n) => Math.min(OUTPUT_LIMIT, n || (/-4-5\b/.test(t.model) ? 64_000 : OUTPUT_LIMIT))));
+      .then(async (r) => (r.ok ? num(((await r.json()) as any)?.max_tokens) : null)).catch(() => null).then((n) => n || (/-4-5\b/.test(t.model) ? 64_000 : CLAUDE_MAX)));
   }
   return limits.get(id)!;
 }
@@ -316,9 +317,6 @@ const LOGIN_ONLY = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKE
 /** No settings file either: its "env" part could bring back a gateway or change the effort. */
 const NO_SETTINGS = ["--setting-sources", ""];
 
-/** The output limit Claude Code gets when the user sets none: the 4.5 models stop at 64000. */
-export const claudeCodeLimit = (t: { readonly model: string; readonly maxTokens?: number }): number => t.maxTokens ?? (/-4-5\b/.test(t.model) ? 64_000 : OUTPUT_LIMIT);
-
 /** Before the first question: is Claude Code signed in with a login? */
 export async function checkLogin(log: (m: string) => void): Promise<void> {
   if (process.env.ANTHROPIC_API_KEY) log("ANTHROPIC_API_KEY is not used: claude-code runs on your Claude Code login. For the key, use --api anthropic.");
@@ -334,7 +332,8 @@ export async function checkLogin(log: (m: string) => void): Promise<void> {
  * skill and memory off, a neutral system prompt, and no silent change to another model.
  */
 async function askClaudeCode(t: ClaudeCodeTarget, prompt: string): Promise<Reply> {
-  const cap = claudeCodeLimit(t);
+  // The most for one part of the reply; Claude Code asks the model to go on after it. The 4.5 models stop at 64000.
+  const most = /-4-5\b/.test(t.model) ? 64_000 : CLAUDE_MAX, cap = Math.min(t.maxTokens ?? most, most);
   const r = await program("claude", [
     ...NO_SETTINGS, "-p", "--safe-mode", "--tools", "", "--disallowedTools", "*", "--strict-mcp-config", "--disable-slash-commands", "--system-prompt", "Answer the user's question.",
     "--model", t.model, ...(t.effort ? ["--effort", t.effort] : []), "--no-session-persistence", "--output-format", "json",
@@ -351,9 +350,11 @@ async function askClaudeCode(t: ClaudeCodeTarget, prompt: string): Promise<Reply
   const u = v.usage ?? {}, tokensOut = num(u.output_tokens);
   const base = { tokensIn: [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens].reduce<number>((a, b) => a + (num(b) ?? 0), 0) || null, tokensOut, model: Object.keys(v.modelUsage ?? {}).join(", ") || null };
   const text = typeof v.result === "string" ? v.result : "";
-  // After a refusal or at the output limit Claude Code asks the model again by itself. One reply counts, so that is a refusal or a cut-off.
+  // After a refusal Claude Code asks the model again by itself. One reply counts, so that is a refusal.
   if (v.stop_reason === "refusal" || (v.safety_stops ?? 0) > 0) return { ...base, text: "", stop: "refusal" };
-  if ((v.num_turns ?? 1) > 1 || (tokensOut ?? 0) > cap || v.stop_reason === "max_tokens" || (v.is_error && /output token maximum/i.test(text))) return { ...base, text: "", stop: "max_tokens" };
+  // At the model's maximum it tells the model to go on, up to three times, and adds up the tokens. That is still the one reply,
+  // unless the user set a limit and the reply reached it.
+  if ((t.maxTokens && (((v.num_turns ?? 1) > 1 && t.maxTokens <= most) || (tokensOut ?? 0) > t.maxTokens)) || v.stop_reason === "max_tokens" || (v.is_error && /output token maximum/i.test(text))) return { ...base, text: "", stop: "max_tokens" };
   if (v.is_error || typeof v.result !== "string") {
     const why = short(text || String(v.subtype ?? r.err));
     throw /log ?in|usage limit|hit your|credit|api key|may not exist|not have access/i.test(why) ? new FatalError(`Claude Code: ${why}`) : new Transient(`Claude Code: ${why}`);
