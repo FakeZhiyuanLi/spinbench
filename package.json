@@ -1,0 +1,21 @@
+{
+  "name": "spinbench",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Can a language model plan a Tetris attack? The SpinBench runner and its public puzzles.",
+  "homepage": "https://spinbench.betanine.dev",
+  "scripts": {
+    "build": "bun run scripts/build-runner.ts dist/spinbench.mjs",
+    "test": "bun test ./tests",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@haelp/teto": "4.2.7"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.5",
+    "typescript": "5.9.3"
+  }
+}
