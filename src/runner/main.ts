@@ -73,10 +73,12 @@ Instructions for people and agents: ${DATA.site}/agent.txt
         --final          enter. Without it the answers are only checked. The name, the model, the method
                          and the score are then public; the answers are kept but not shown
         --incomplete     enter although some puzzles have no answer; they score 0
+   node spinbench.mjs update DIR-or-FILE         change your entry: send better answers from the same file, or give any
+        of the options above; what you leave out stays. --email " " takes one away, --llm takes the * away.
+        Without --final it only checks
    node spinbench.mjs entry DIR-or-FILE          show the entry
    node spinbench.mjs withdraw DIR-or-FILE --yes  take it off, with its answers
-   Enter again when the answers improve, up to ten times a day. The same model, method and name again
-   shows only its highest score. To change the name or the credit, withdraw and enter again.
+   The key in DIR/entry-key.txt or FILE.key is what lets you update or withdraw. Up to ten new entries a day.
 
    The private puzzles are for official runs only. A folder with a key from before 2026-12-26 still
    works with run --private, prompts --private, submit, status and delete.
@@ -97,7 +99,7 @@ const note = (s: string) => process.stderr.write(`${s}\n`);
 
 // ------------------------------------------------------------------ arguments
 
-const FLAGS = new Set(["final", "incomplete", "yes", "help", "open", "no-llm"]);
+const FLAGS = new Set(["final", "incomplete", "yes", "help", "open", "no-llm", "llm"]);
 const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "method", "github", "social", "website", "email"]);
 function parseArgs(argv: string[]): { words: string[]; opt: Map<string, string> } {
   const words: string[] = [], opt = new Map<string, string>();
@@ -486,11 +488,30 @@ async function api(path: string, o: { key?: string; method?: string; body?: stri
 interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number }
 /** Where the keys of an entry are kept: in the run's folder, or beside the answers file. One line for each time it was entered, the key and what was sent. */
 const entryKey = (what: string): string => (existsSync(join(what, "answers.jsonl")) ? join(what, "entry-key.txt") : `${what}.key`);
-const savedKeys = (what: string): { key: string; sent: string }[] => {
-  const f = entryKey(what);
-  return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => ({ key: l.split(" ")[0]!, sent: l.split(" ")[1] ?? "" })) : [];
+const savedKey = (what: string): { key: string; sent: string } | null => {
+  const f = entryKey(what), l = existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").at(-1)! : "";
+  return l ? { key: l.split(" ")[0]!, sent: l.split(" ")[1] ?? "" } : null;
 };
-const lastKey = (what: string): string => savedKeys(what).at(-1)?.key ?? (() => { throw new Stop(`${what} has no entry on the leaderboard (no ${entryKey(what)})`); })();
+const keyFor = (what: string): string => savedKey(what)?.key ?? (() => { throw new Stop(`${what} has no entry on the leaderboard (no ${entryKey(what)})`); })();
+/** Whether the server has an entry for this key: not when an earlier try never arrived. */
+const known = async (key: string): Promise<boolean> => {
+  try { await api("entry", { key }); return true; } catch (e) { if (/unknown key/.test((e as Error).message)) return false; throw e; }
+};
+const creditIn = (opt: Map<string, string>) => Object.fromEntries(["github", "social", "website", "email"].flatMap((k) => (opt.has(k) ? [[k, opt.get(k)!.trim()]] : [])));
+const tooLong = (answers: readonly AnswerLine[]): void => {
+  const n = answers.filter((a) => a.text.length > MAX_TEXT).length;
+  if (n) say(n === 1 ? "1 reply is over 64 KB. The server does not take it, so it scores 0." : `${n} replies are over 64 KB. The server does not take them, so they score 0.`);
+};
+const asFile = (answers: readonly AnswerLine[]): string => answers.map((a) => line(a.text.length > MAX_TEXT ? { ...a, text: "" } : a)).join("");
+const fits = (body: string): string => {
+  const n = Buffer.byteLength(body);
+  if (n > MAX_BODY) throw new Stop(`the answers are ${(n / 1024 / 1024).toFixed(1)} MB together and the server takes ${MAX_BODY / 1024 / 1024} MB`);
+  return body;
+};
+const sayCounts = (c: { answered: number; missing: number; listless: number }): void => {
+  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
+  if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
+};
 const sayRow = (e: Row) => say(`#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.attack} attack, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
 
 /** Checks the answers to the public puzzles, or enters them. */
@@ -511,32 +532,54 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
   if (!method) throw new Stop("--method is missing: what you used, in up to 120 characters, such as \"Opus 5.6 in Claude Code, wrote a beam search\"");
   const name = opt.get("name");
   if (!name) throw new Stop("--name is missing: your name or nickname, shown with the score");
-  const long = answers.filter((a) => a.text.length > MAX_TEXT);
-  if (long.length) say(long.length === 1 ? "1 reply is over 64 KB. The server does not take it, so it scores 0." : `${long.length} replies are over 64 KB. The server does not take them, so they score 0.`);
+  tooLong(answers);
   const llm = !opt.has("no-llm");
-  const credit = Object.fromEntries(["github", "social", "website", "email"].flatMap((k) => (opt.has(k) ? [[k, opt.get(k)!]] : [])));
-  const body = JSON.stringify({ model, method, name, llm, credit, answers: answers.map((a) => line(a.text.length > MAX_TEXT ? { ...a, text: "" } : a)).join("") });
-  if (Buffer.byteLength(body) > MAX_BODY) throw new Stop(`the answers are ${(Buffer.byteLength(body) / 1024 / 1024).toFixed(1)} MB together and the server takes ${MAX_BODY / 1024 / 1024} MB`);
-  const c = (await api("answers?public=1&check=1", { body, json: true })) as { answered: number; missing: number; listless: number };
-  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
-  if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
+  const credit = creditIn(opt);
+  const body = fits(JSON.stringify({ model, method, name, llm, credit, answers: asFile(answers) }));
+  const keyFile = entryKey(what), sent = createHash("sha256").update(body).digest("hex").slice(0, 16), was = savedKey(what), same = was?.sent === sent;
+  if (was && !same && (await known(was.key))) throw new Stop(`${what} is on the leaderboard already. To change it: node spinbench.mjs update ${quote(what)} --final, with what should change`);
+  sayCounts((await api("answers?public=1&check=1", { body, json: true })) as Parameters<typeof sayCounts>[0]);
   say(`Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")}`);
   const open = PUZZLES.filter((p) => !have.has(p.id)).length;
   if (!opt.has("final")) { say(`Nothing is entered yet. To enter: the same command with --final${open ? " --incomplete" : ""}`); return; }
   if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer yet and would score 0. To enter without, add --incomplete. Nothing was entered`);
   // The key is made here and saved first. When the reply is lost, the same command sends the same key, and the server knows the entry.
-  const keyFile = entryKey(what), sent = createHash("sha256").update(body).digest("hex").slice(0, 16), was = savedKeys(what), same = was.find((k) => k.sent === sent);
-  const key = same?.key ?? `sbe_${randomBytes(24).toString("base64url")}`;
-  const save = (ks: typeof was) => (ks.length ? writeWhole(keyFile, ks.map((k) => `${k.key} ${k.sent}\n`).join(""), 0o600) : rmSync(keyFile, { force: true }));
-  if (!same) try { save([...was, { key, sent }]); } catch (e) { throw new Stop(`cannot write ${keyFile}: ${(e as Error).message}`); }
+  const key = same ? was!.key : `sbe_${randomBytes(24).toString("base64url")}`;
+  if (!same) try { writeWhole(keyFile, `${key} ${sent}\n`, 0o600); } catch (e) { throw new Stop(`cannot write ${keyFile}: ${(e as Error).message}`); }
   let got: { entry: Row };
   try { got = (await api("answers?public=1", { key, body, json: true })) as typeof got; } catch (e) {
     if (e instanceof Lost) throw new Stop(`${e.message}. The entry may have arrived: the same command again will not enter it twice`);
-    if (!same) save(was);
+    if (!same) rmSync(keyFile, { force: true });
     throw e;
   }
   sayRow(got.entry);
-  say(`Listed at ${DATA.site}/#public. The key that can remove it is in ${keyFile}.${was.length && !same ? " Entered before with other answers: of the same model, method and name only the highest score shows." : ""}`);
+  say(`Listed at ${DATA.site}/#public. The key that can change or remove it is in ${keyFile}.`);
+}
+
+/** Changes the entry of a folder or file: its answers as they are now, and what the options say. */
+async function update(what: string, opt: Map<string, string>): Promise<void> {
+  const key = keyFor(what), isDir = existsSync(join(what, "answers.jsonl")), file = isDir ? join(what, "answers.jsonl") : what;
+  if (opt.has("llm") && opt.has("no-llm")) throw new Stop("--llm and --no-llm say the opposite");
+  const change: Record<string, unknown> = Object.fromEntries(["model", "method", "name"].flatMap((k) => (opt.has(k) ? [[k, opt.get(k)!]] : [])));
+  if (opt.has("llm") || opt.has("no-llm")) change.llm = opt.has("llm");
+  const credit = creditIn(opt);
+  if (Object.keys(credit).length) change.credit = credit;
+  let open = 0;
+  // Without the file only the words change.
+  if (existsSync(file)) {
+    const answers = readLines(file, isDir && existsSync(join(what, "run.json"))), have = new Set(answers.map((a) => a.id));
+    tooLong(answers);
+    open = PUZZLES.filter((p) => !have.has(p.id)).length;
+    change.answers = asFile(answers);
+  }
+  const body = fits(JSON.stringify(change));
+  const was = (await api("entry", { key })) as Row;
+  const c = (await api("answers?public=1&update=1&check=1", { key, body, json: true })) as Parameters<typeof sayCounts>[0];
+  if ("answers" in change) sayCounts(c);
+  say(`Now listed: ${was.model} | ${was.method} | by ${was.name}: ${was.attack} attack`);
+  if (!opt.has("final")) { say(`Nothing is changed yet. To change it: the same command with --final${open ? " --incomplete" : ""}`); return; }
+  if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer and would score 0. To send it without, add --incomplete. Nothing was changed`);
+  sayRow(((await api("answers?public=1&update=1", { key, body, json: true })) as { entry: Row }).entry);
 }
 
 /** The private puzzles for a program or harness of the user's own, which writes answers.jsonl beside them. */
@@ -636,14 +679,13 @@ export async function main(argv: string[]): Promise<void> {
       return;
     }
     case "enter": only("model", "method", "name", "final", "incomplete", "no-llm", "github", "social", "website", "email"); return await enter(one("DIR-or-FILE --name YOU"), opt);
-    case "entry": only(); sayRow((await api("entry", { key: lastKey(one("DIR-or-FILE")) })) as Row); return;
+    case "entry": only(); sayRow((await api("entry", { key: keyFor(one("DIR-or-FILE")) })) as Row); return;
+    case "update": only("model", "method", "name", "final", "incomplete", "no-llm", "llm", "github", "social", "website", "email"); return await update(one("DIR-or-FILE"), opt);
     case "withdraw": {
       only("yes");
-      const what = one("DIR-or-FILE --yes"), first = lastKey(what);
+      const what = one("DIR-or-FILE --yes"), key = keyFor(what);
       if (!opt.has("yes")) throw new Stop("this takes the entry off the leaderboard and erases its answers on the server, for good. Add --yes to do it");
-      for (const { key } of savedKeys(what)) {
-        try { await api("entry", { method: "DELETE", key }); } catch (e) { if (e instanceof Lost || (key === first && !/unknown key/.test((e as Error).message))) throw e; }
-      }
+      if (await known(key)) await api("entry", { method: "DELETE", key });
       rmSync(entryKey(what), { force: true });
       say("Taken off the leaderboard. The files on this computer are still there.");
       return;
