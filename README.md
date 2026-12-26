@@ -8,7 +8,7 @@ Tetris engine replays them. The score is the attack sent.
 **[Results](https://spinbench.betanine.dev/)** ·
 **[Replays](https://spinbench.betanine.dev/replays.html)** ·
 **[Puzzles](https://spinbench.betanine.dev/dataset.html)** ·
-**[Submit a model](https://spinbench.betanine.dev/submit.html)**
+**[Enter](https://spinbench.betanine.dev/submit.html)**
 
 ## Test a model
 
@@ -28,19 +28,18 @@ node spinbench.mjs run --api openai --model MODEL --limit 2
 
 ## Rules
 
-There are two categories, never ranked together:
+There are two leaderboards:
 
-- **No tools**: one reply per puzzle, and nothing else.
-- **Open**: any method. Tools, code, many tries, or a program without a model.
-  [How to enter](https://spinbench.betanine.dev/run.html#open).
+- **Official**: 200 private puzzles, run by SpinBench itself. Runs without tools so far; with tools follow.
+- **Public**: the 50 puzzles here. Anyone can enter, by any method: a model alone, tools, code, or a program without
+  a model. [How to enter](https://spinbench.betanine.dev/run.html#enter).
 
 In both:
 
 - An illegal placement ends the answer. The placements before it count.
 - No limit on tokens. The results show how many each model used.
 
-The 50 puzzles here are public, so a model may have seen them. For a score on unseen ones, there are
-[200 private puzzles](https://spinbench.betanine.dev/submit.html).
+The 50 puzzles here are public, so a model may have seen them. The official leaderboard uses others.
 
 ## What is here
 

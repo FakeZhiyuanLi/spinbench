@@ -6,10 +6,11 @@
  * scripts/build-runner.ts bundles it and puts the public puzzles in SPINBENCH_DATA. Nothing here may
  * import a module that reads the repository's data.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ask, checkLogin, FatalError, isLocal, NoReply, Transient, type Heard, type Reply, type Target } from "./providers";
+import { shortId } from "../short-id";
 import { MAX_TEXT, scoreReply, type RunnerPuzzle } from "./score";
 
 export interface RunnerData {
@@ -31,8 +32,6 @@ const SITE = (process.env.SPINBENCH_URL || DATA.site).replace(/\/$/, "");
 const PUZZLES: RunnerPuzzle[] = DATA.puzzles.map((p) => ({ ...p, prompt: DATA.head + p.prompt }));
 /** The public puzzles of up to 8 pieces, and the longer ones, which take more tokens. */
 const FEW = PUZZLES.filter((p) => p.pieces <= 8).length, MANY = PUZZLES.length - FEW;
-/** The private puzzles by length, for the estimates: up to 8 pieces, and longer. */
-const PRIVATE = [120, 80] as const, PRIVATE_N = PRIVATE[0] + PRIVATE[1];
 /** The most the server takes in one file. */
 const MAX_BODY = 6 * 1024 * 1024;
 const JOBS = 4;
@@ -40,7 +39,7 @@ const JOBS = 4;
 const HELP = `SpinBench runner ${DATA.version}: can a language model plan a Tetris attack?
 Instructions for people and agents: ${DATA.site}/agent.txt
 
-1. Practice: ${PUZZLES.length} public puzzles, scored on this computer. Nothing is sent to SpinBench.
+1. The ${PUZZLES.length} public puzzles, scored on this computer. Nothing is sent to SpinBench.
 
    node spinbench.mjs run --api openai --model MODEL            OPENAI_API_KEY
    node spinbench.mjs run --api anthropic --model MODEL         ANTHROPIC_API_KEY
@@ -61,46 +60,42 @@ Instructions for people and agents: ${DATA.site}/agent.txt
 
    node spinbench.mjs score DIR                                 show the results again
 
-2. The ${PRIVATE_N} private puzzles, for a score that can be listed. One try. First a public run (1.) with
-   at least one real answer: the key takes the model and its settings from there.
+2. The public leaderboard. Anyone can enter, and any method counts: a model alone, tools, code, many
+   tries, or a program without a model. SpinBench replays the answers and lists the entry at once.
 
-   node spinbench.mjs key --run DIR --name YOU --contact YOU@EXAMPLE --agree
-        --model NAME     the name to show, if not the model's id
-        --build TEXT     for a local model: the exact build, such as "Q4_K_M, llama.cpp"
-        --effort LEVEL   after a run with --cmd: what the command sets, or "default"; for a local
-                         server that ignores --effort: the level it was started with, or "unknown"
-        --max-tokens N   after a run with --cmd only: the same
-   node spinbench.mjs run --private DIR --api ... --model MODEL
-   node spinbench.mjs submit DIR            check the answers; nothing is used up
-   node spinbench.mjs submit DIR --final    hand them in, once
-   Open category (any method: tools, code, many tries, or a program without a model):
-   node spinbench.mjs key --open --run DIR-or-FILE --model NAME --method "WHAT YOU USED"
-                          --name YOU --contact YOU@EXAMPLE --agree
-                                            FILE: your answers to the public puzzles, as for "score"
-   node spinbench.mjs prompts --private DIR get the private puzzles; write DIR/answers.jsonl yourself,
-                                            or use run --private DIR --cmd; then submit as above
+   node spinbench.mjs enter DIR-or-FILE --name YOU
+        --model NAME     the model or program to show (default for a folder: the model of the run)
+        --method TEXT    what you used, in up to 120 characters, such as "Opus 5.6 in Claude Code, wrote
+                         a beam search" (default for a folder: no tools, with the effort of the run)
+        --final          enter. Without it the answers are only checked. The name, the model, the method
+                         and the score are then public; the answers are kept but not shown
+        --incomplete     enter although some puzzles have no answer; they score 0
+   node spinbench.mjs entry DIR-or-FILE          show the entry
+   node spinbench.mjs withdraw DIR-or-FILE --yes  take it off, with its answers
+   Enter again when the answers improve, up to ten times a day. The same model, method and name again
+   shows only its highest score.
 
-   node spinbench.mjs status DIR            deadline and score
-   node spinbench.mjs delete DIR --yes      erase the key, contact, answers and score on the server
-
-   --agree means: I will not post, share or train on the puzzles.
-   Use only a service that does not train on what you send.
+   The private puzzles are for official runs only. A folder with a key from before 2026-12-26 still
+   works with run --private, prompts --private, submit, status and delete.
 
 3. Your own harness
 
    node spinbench.mjs prompts               the public prompts, one JSON object per line: {id, prompt}
         --open                              with pieces, board, hold and queue as data too
    node spinbench.mjs score FILE            score lines of {id, text, tokensOut}
+                                            FILE can enter the leaderboard too (2.)
 `;
 
 class Stop extends Error {}
+/** No answer came back: what was sent may have arrived. */
+class Lost extends Stop {}
 const say = (s = "") => process.stdout.write(`${s}\n`);
 const note = (s: string) => process.stderr.write(`${s}\n`);
 
 // ------------------------------------------------------------------ arguments
 
-const FLAGS = new Set(["agree", "final", "incomplete", "yes", "help", "open"]);
-const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "contact", "run", "build", "method"]);
+const FLAGS = new Set(["final", "incomplete", "yes", "help", "open"]);
+const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "method"]);
 function parseArgs(argv: string[]): { words: string[]; opt: Map<string, string> } {
   const words: string[] = [], opt = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
@@ -145,6 +140,8 @@ function readLines(file: string, own = false): AnswerLine[] {
       throw new Stop(`${file}, line ${i + 1}: not JSON`);
     }
     if (typeof v?.id !== "string" || typeof v?.text !== "string") throw new Stop(`${file}, line ${i + 1}: needs "id" and "text"`);
+    // The dataset files name the puzzles in full.
+    v.id = shortId(v.id);
     if (out.has(v.id) && own) return;
     if (out.has(v.id)) throw new Stop(`${file}: ${v.id} appears twice`);
     out.set(v.id, v);
@@ -226,14 +223,6 @@ function target(opt: Map<string, string>): Target {
   if (key && url.protocol === "http:" && !isLocal(url.hostname)) throw new Stop("this would send your key over the internet unencrypted: use https://");
   return { api, model, baseUrl, key, effort: opt.get("effort"), maxTokens: maxTokens(opt), timeoutMs };
 }
-
-const PRIVATE_NOTE = `These are SpinBench's private puzzles. You agreed not to post, share or train on them.
-Do not commit this folder, and do not open prompts.jsonl or answers.jsonl in an AI assistant whose
-chats are kept for training. key.txt is your key; it cannot be shown again.
-Use only a service that does not train on what you send. The free Gemini tier does in most
-countries, and a personal Claude account does if "Help improve Claude" is on in its privacy settings.
-When you have your score, you can delete this folder.
-`;
 
 async function run(opt: Map<string, string>): Promise<void> {
   const t = target(opt);
@@ -395,12 +384,12 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   const name = s?.model ?? "Your model";
   const attack = sum(rows.map((r) => r.attack)), full = rows.length === PUZZLES.length;
   if (full) {
-    say(`Attack sent on the ${PUZZLES.length} public puzzles, ${s ? "one reply each, " : ""}and the output tokens it took. The website's rows used no tools:`);
+    say(`Attack sent on the ${PUZZLES.length} public puzzles, ${s ? "one reply each, " : ""}and the output tokens it took. SpinBench's own runs used no tools:`);
     // A total with replies left out would look cheaper than it was.
     const counts = rows.map((r) => tokensOf(answers.get(r.id)!)), tokens = counts.includes(null) ? undefined : sum(counts as number[]);
     const table = [...DATA.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
     for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${(r.tokens ? big(r.tokens) : "-").padStart(5)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
-    say(s ? "  One try per puzzle, so small gaps mean little." : "  The website's rows had one try per puzzle, so small gaps mean little.");
+    say(s ? "  One try per puzzle, so small gaps mean little." : "  SpinBench's own runs had one try per puzzle, so small gaps mean little.");
   } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles. Not comparable until all are answered.`);
   say(`Legal to the end: ${rows.filter((r) => !r.problem).length} of ${rows.length}.`);
 
@@ -443,7 +432,6 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
     if (used.length && left) say(`All ${all} public puzzles: very roughly ${both((c) => est(used, FEW, MANY, c), " and")}, judging by ${used.length === 1 ? "this one" : `these ${used.length}`}.`);
     const timed = rows.map((r) => ({ k: r.pieces, a: answers.get(r.id)! })).filter((x) => x.a.seconds);
     if (left && timed.length) say(`Time for the ${left} left: very roughly ${span(est(timed, FEW, MANY, secs) * left / all / jobs)} at ${jobs} at a time.`);
-    if (used.length) say(`For scale, the ${PRIVATE_N} private puzzles would take about ${both((c) => est(used, ...PRIVATE, c), " and")}${timed.length ? `, and ${span(est(timed, ...PRIVATE, secs) / jobs)} at ${jobs} at a time. A key is open for 14 days` : ""}.`);
   }
   if (where) {
     const file = join(where, "results.json");
@@ -472,7 +460,7 @@ function score(what: string): void {
 const isOpen = (dir: string): boolean => existsSync(join(dir, "declared.json")) && "category" in readJson<object>(join(dir, "declared.json"));
 const keyOf = (dir: string): string => {
   const f = join(dir, "key.txt");
-  if (!existsSync(f)) throw new Stop(`${f} does not exist: make the folder with the "key" command first`);
+  if (!existsSync(f)) throw new Stop(`${f} does not exist: this folder has no key for the private puzzles, and they are no longer given out`);
   return readFileSync(f, "utf8").trim();
 };
 async function api(path: string, o: { key?: string; method?: string; body?: string; json?: boolean } = {}): Promise<unknown> {
@@ -483,93 +471,67 @@ async function api(path: string, o: { key?: string; method?: string; body?: stri
       headers: { ...(o.key ? { Authorization: `Bearer ${o.key}` } : {}), ...(o.body === undefined ? {} : { "Content-Type": o.json ? "application/json" : "application/x-ndjson" }) },
     });
     text = await r.text();
-  } catch { throw new Stop(`could not reach ${SITE}; try again, that is safe${process.env.HTTPS_PROXY || process.env.https_proxy ? ". Behind a proxy, set NODE_USE_ENV_PROXY=1 (Node 24 or newer)" : ""}`); }
+  } catch { throw new Lost(`could not reach ${SITE}; try again, that is safe${process.env.HTTPS_PROXY || process.env.https_proxy ? ". Behind a proxy, set NODE_USE_ENV_PROXY=1 (Node 24 or newer)" : ""}`); }
   let v: any = null;
   try { v = JSON.parse(text); } catch { /* the prompts are lines of JSON, not one value */ }
   if (!r.ok) throw new Stop([`the server says: ${v?.error ?? `HTTP ${r.status}`}`, ...(v?.errors ?? [])].join("\n  "));
   return path === "puzzles" ? text : v;
 }
 
-async function newKey(opt: Map<string, string>): Promise<void> {
-  const need = (k: string, why: string) => opt.get(k) ?? (() => { throw new Stop(`--${k} is missing: ${why}`); })();
-  const from = need("run", opt.has("open") ? "a file with your answers to the public puzzles, or the folder of a public run" : "the folder of your public run. Run the public puzzles first: the key takes the model and its settings from there");
-  if (opt.has("open")) return openKey(opt, from);
-  if (opt.has("method")) throw new Stop("--method goes with --open: it says what an entry in the open category used");
-  if (!existsSync(join(from, "run.json")) || !existsSync(join(from, "answers.jsonl"))) throw new Stop(`${from} is not the folder of a run`);
-  const ran = readJson<Settings>(join(from, "run.json"));
-  if (ran.private) throw new Stop("--run takes the folder of a public run");
-  checkSet(from, ran);
-  if (!placedOne(readLines(join(from, "answers.jsonl"), true))) throw new Stop("that run has no answer with a legal placement yet, so the private puzzles would only cost you time. Get one real answer on the public ones first");
-  // "opus" does not say which model ran; the answers do.
-  const ids = new Set(readLines(join(from, "answers.jsonl"), true).map((a) => a.model).filter(Boolean));
-  const model = opt.get("model") ?? (ran.api === "claude-code" && !/\d/.test(ran.model) ? (ids.size === 1 ? [...ids][0]! : "") : ran.model);
-  if (!model || (!opt.has("model") && (model.length > 60 || /^[/~.]|\\|^[a-z]:/i.test(model)))) throw new Stop(`--model is missing: "${ran.model}" is no good name to show with the score. Give the full name of the model`);
-  const { name, contact } = person(opt);
-  // A command's settings are inside it, where the runner does not look.
-  if (ran.api === "cmd" && (!opt.has("effort") || !opt.has("max-tokens"))) throw new Stop("your run used --cmd, so say what it sets: --effort and --max-tokens, each a value or \"default\"");
-  // A local server may ignore the effort it is sent, so its own setting can be stated.
-  const local = !!ran.baseUrl && isLocal(new URL(ran.baseUrl).hostname);
-  for (const k of ["effort", "max-tokens"]) if (opt.has(k) && ran.api !== "cmd" && !(local && k === "effort")) throw new Stop(`--${k} comes from your public run`);
-  const effort = opt.get("effort") ?? ran.effort ?? "default", maxTokens = opt.get("max-tokens") ?? String(ran.maxTokens ?? "default");
-  if (local && !opt.has("build")) throw new Stop("--build is missing: the exact build of your local model, with its quantization, such as \"Q4_K_M, llama.cpp\"");
-  const at = await saveKey(opt, model, ran, { model, name, contact, agree: true, effort, maxTokens, ...(opt.has("build") ? { build: opt.get("build") } : {}) });
-  say(`Listed as: ${model}, effort ${effort}, output limit ${maxTokens}${opt.has("build") ? `, ${opt.get("build")}` : ""}.`);
-  say(`Next, with the same options as your public run: node spinbench.mjs run --private ${at} --api ... --model ...`);
-}
+// ------------------------------------------------------------------ the public leaderboard
 
-const placedOne = (answers: readonly AnswerLine[]): boolean => {
-  const byId = new Map(PUZZLES.map((p) => [p.id, p]));
-  return answers.some((a) => byId.has(a.id) && scoreReply(byId.get(a.id)!, a.text).placed);
+interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number }
+/** Where the keys of an entry are kept: in the run's folder, or beside the answers file. One line for each time it was entered, the key and what was sent. */
+const entryKey = (what: string): string => (existsSync(join(what, "answers.jsonl")) ? join(what, "entry-key.txt") : `${what}.key`);
+const savedKeys = (what: string): { key: string; sent: string }[] => {
+  const f = entryKey(what);
+  return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => ({ key: l.split(" ")[0]!, sent: l.split(" ")[1] ?? "" })) : [];
 };
-function person(opt: Map<string, string>): { name: string; contact: string } {
-  const name = opt.get("name"), contact = opt.get("contact");
-  if (!name) throw new Stop("--name is missing: your name or nickname, shown with the score");
-  if (!contact) throw new Stop("--contact is missing: an email address or handle, kept private");
-  if (!opt.has("agree")) throw new Stop("--agree is missing. It means: I will not post, share or train on the puzzles. The person who runs this must decide that, not an agent");
-  return { name, contact };
-}
+const lastKey = (what: string): string => savedKeys(what).at(-1)?.key ?? (() => { throw new Stop(`${what} has no entry on the leaderboard (no ${entryKey(what)})`); })();
+const sayRow = (e: Row) => say(`#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.attack} attack, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
 
-/** A key for the open category. `from` is a run's folder, or a file of answers to the public puzzles that were made in any way. */
-async function openKey(opt: Map<string, string>, from: string): Promise<void> {
-  for (const k of ["effort", "max-tokens", "build"]) if (opt.has(k)) throw new Stop(`--${k} does not go with --open: put what matters in --method`);
-  const isDir = existsSync(join(from, "answers.jsonl")), file = isDir ? join(from, "answers.jsonl") : from;
-  if (!existsSync(file) || statSync(file).isDirectory()) throw new Stop(`${from} has no answers: --run takes the folder of a public run, or a file of answers to the public puzzles`);
-  if (isDir && existsSync(join(from, "run.json"))) {
-    const ran = readJson<Settings>(join(from, "run.json"));
-    if (ran.private) throw new Stop("--run takes answers to the public puzzles");
-    checkSet(from, ran);
-  }
-  if (!placedOne(readLines(file, isDir))) throw new Stop("those answers have no legal placement yet, so the private puzzles would only cost you time. Get one real answer on the public ones first");
-  const model = opt.get("model"), method = opt.get("method");
-  if (!model) throw new Stop("--model is missing: the name to show, of the model or of the program");
+/** Checks the answers to the public puzzles, or enters them. */
+async function enter(what: string, opt: Map<string, string>): Promise<void> {
+  const isDir = existsSync(join(what, "answers.jsonl")), file = isDir ? join(what, "answers.jsonl") : what;
+  if (!existsSync(file) || statSync(file).isDirectory()) throw new Stop(`${what} has no answers: give the folder of a public run, or a file of answers to the public puzzles`);
+  const ran = isDir && existsSync(join(what, "run.json")) ? readJson<Settings>(join(what, "run.json")) : null;
+  if (ran?.private || (isDir && existsSync(join(what, "key.txt")))) throw new Stop("this folder holds the private puzzles. The leaderboard takes answers to the public ones");
+  if (ran) checkSet(what, ran);
+  const answers = readLines(file, !!ran), have = new Set(answers.map((a) => a.id));
+  // "opus" does not say which model ran; the answers do.
+  const ids = new Set(answers.map((a) => a.model).filter(Boolean));
+  const model = opt.get("model") ?? (!ran ? "" : ran.api === "claude-code" && !/\d/.test(ran.model) ? (ids.size === 1 ? [...ids][0]! : "") : ran.model);
+  if (!model || (!opt.has("model") && (model.length > 60 || /^[/~.]|\\|^[a-z]:/i.test(model)))) throw new Stop(`--model is missing: the name to show, of the model or of the program${ran ? `. "${ran.model}" is no good name` : ""}`);
+  // A run through an API had no tools; what is behind a command or a file only the user knows.
+  const effort = ran?.effort && ran.effort !== "default" ? `effort ${ran.effort}` : "default effort";
+  const method = opt.get("method") ?? (ran && ran.api !== "cmd" ? `No tools, ${effort}${ran.maxTokens ? `, at most ${big(ran.maxTokens)} tokens a reply` : ""}` : "");
   if (!method) throw new Stop("--method is missing: what you used, in up to 120 characters, such as \"Opus 5.6 in Claude Code, wrote a beam search\"");
-  const at = await saveKey(opt, model, { category: "open", model, method }, { model, ...person(opt), agree: true, category: "open", method });
-  say(`Listed as: ${model}, open category, ${method}.`);
-  say(`Next: node spinbench.mjs prompts --private ${at}`);
-}
-
-/** Asks for the key and keeps it in a new folder, which it returns as it is written in a command. */
-async function saveKey(opt: Map<string, string>, model: string, declared: Settings | OpenEntry, request: object): Promise<string> {
-  const short = opt.get("out") ?? `spinbench-private-${slug(model)}`, dir = resolve(short);
-  if (existsSync(dir)) throw new Stop(`${dir} exists already: use another --out`);
-  // The folder first: a key that cannot be saved would be lost.
-  const file = join(dir, "key.txt");
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(file, "", { mode: 0o600 });
-    chmodSync(file, 0o600);
-    writeFileSync(join(dir, "PRIVATE.txt"), PRIVATE_NOTE);
-    writeFileSync(join(dir, ".gitignore"), "*\n");
-    writeFileSync(join(dir, "declared.json"), JSON.stringify(declared, null, 1) + "\n");
-  } catch (e) { throw new Stop(`cannot write to ${dir}: ${(e as Error).message}`); }
-  let key: string;
-  try {
-    key = ((await api("requests", { body: JSON.stringify(request), json: true })) as { key: string }).key;
-  } catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
-  try { writeFileSync(file, `${key}\n`); } catch { say(`Could not save the key. Put it in ${file} yourself: ${key}`); }
-  say(`Your key is in ${join(dir, "key.txt")}. The 14 days start when the prompts are downloaded.`);
-  say("Use only a service that does not train on what you send (see PRIVATE.txt in the folder).");
-  return quote(short);
+  const name = opt.get("name");
+  if (!name) throw new Stop("--name is missing: your name or nickname, shown with the score");
+  const long = answers.filter((a) => a.text.length > MAX_TEXT);
+  if (long.length) say(long.length === 1 ? "1 reply is over 64 KB. The server does not take it, so it scores 0." : `${long.length} replies are over 64 KB. The server does not take them, so they score 0.`);
+  const body = JSON.stringify({ model, method, name, answers: answers.map((a) => line(a.text.length > MAX_TEXT ? { ...a, text: "" } : a)).join("") });
+  if (Buffer.byteLength(body) > MAX_BODY) throw new Stop(`the answers are ${(Buffer.byteLength(body) / 1024 / 1024).toFixed(1)} MB together and the server takes ${MAX_BODY / 1024 / 1024} MB`);
+  const c = (await api("answers?public=1&check=1", { body, json: true })) as { answered: number; missing: number; listless: number };
+  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
+  if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
+  say(`Shown to everyone: ${model} | ${method} | by ${name}`);
+  const open = PUZZLES.filter((p) => !have.has(p.id)).length;
+  if (!opt.has("final")) { say(`Nothing is entered yet. To enter: the same command with --final${open ? " --incomplete" : ""}`); return; }
+  if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer yet and would score 0. To enter without, add --incomplete. Nothing was entered`);
+  // The key is made here and saved first. When the reply is lost, the same command sends the same key, and the server knows the entry.
+  const keyFile = entryKey(what), sent = createHash("sha256").update(body).digest("hex").slice(0, 16), was = savedKeys(what), same = was.find((k) => k.sent === sent);
+  const key = same?.key ?? `sbe_${randomBytes(24).toString("base64url")}`;
+  const save = (ks: typeof was) => (ks.length ? writeWhole(keyFile, ks.map((k) => `${k.key} ${k.sent}\n`).join(""), 0o600) : rmSync(keyFile, { force: true }));
+  if (!same) try { save([...was, { key, sent }]); } catch (e) { throw new Stop(`cannot write ${keyFile}: ${(e as Error).message}`); }
+  let got: { entry: Row };
+  try { got = (await api("answers?public=1", { key, body, json: true })) as typeof got; } catch (e) {
+    if (e instanceof Lost) throw new Stop(`${e.message}. The entry may have arrived: the same command again will not enter it twice`);
+    if (!same) save(was);
+    throw e;
+  }
+  sayRow(got.entry);
+  say(`Listed at ${DATA.site}/#public. The key that can remove it is in ${keyFile}.${was.length && !same ? " Entered before with other answers: of the same model, method and name only the highest score shows." : ""}`);
 }
 
 /** The private puzzles for a program or harness of the user's own, which writes answers.jsonl beside them. */
@@ -585,7 +547,7 @@ async function fetchPrompts(dir: string): Promise<void> {
 }
 
 interface Mine { state: string; /** None from a server before the categories. */ category?: string; model: string; deadline: string | null; published: boolean; score: { puzzles: number; answered: number; uncounted: number; tokens: number; legal: number; attack: number; byPieces: { pieces: number; puzzles: number; attack: number }[] } | null }
-const WORDS: Record<string, string> = { ready: "ready; the first download starts the 14 days", started: "open", scoring: "being scored now; ask again in a minute", done: "scored already", expired: "past its 14 days, or for an earlier set of puzzles (then get a new key)", revoked: "closed" };
+const WORDS: Record<string, string> = { ready: "ready; the first download starts the 14 days", started: "open", scoring: "being scored now; ask again in a minute", done: "scored already", expired: "past its 14 days, or for an earlier set of puzzles", revoked: "closed" };
 async function showMine(v: Mine): Promise<void> {
   const open = v.category === "open";
   say(`${v.model}${open ? ", open category" : ""}: ${v.score ? "scored" : WORDS[v.state] ?? v.state}${v.state === "started" ? ` until ${v.deadline}` : ""}`);
@@ -596,16 +558,16 @@ async function showMine(v: Mine): Promise<void> {
   // An older runner has the totals of older private puzzles, so ask the server which set it scores.
   const now = (await api("status").catch(() => null)) as { set?: string } | null;
   if (now?.set === DATA.set) {
-    say("Attack and attack per puzzle, beside the website's own runs on the same puzzles, which used no tools:");
+    say("Attack and attack per puzzle, beside SpinBench's own runs on the same puzzles, which used no tools:");
     const table = [...DATA.privateRuns.map((r) => ({ ...r, name: `${r.name}, effort ${r.effort}` })), { name: `${v.model}  <- this run${open ? ", open category" : ""}`, attack: s.attack, puzzles: s.puzzles }];
     for (const r of table.sort((a, b) => b.attack / b.puzzles - a.attack / a.puzzles)) row(r.attack, r.puzzles, r.name);
-    say(open ? "  The website's runs had one try per puzzle, so small gaps mean little." : "  One try per puzzle, so small gaps mean little.");
+    say(open ? "  SpinBench's own runs had one try per puzzle, so small gaps mean little." : "  One try per puzzle, so small gaps mean little.");
   } else {
     say(`Attack per puzzle: ${(s.attack / s.puzzles).toFixed(1)}.`);
-    if (now?.set) say(`This runner is older than the private puzzles. For the website's own runs on them, see ${DATA.site}/submit.html`);
+    if (now?.set) say(`This runner is older than the private puzzles. For SpinBench's own runs on them, see ${DATA.site}/#official`);
   }
   say(`Answered ${s.answered}, legal to the end ${s.legal}. ${s.uncounted ? (open ? "" : uncountedWords(s.uncounted)) : `Output tokens: ${big(s.tokens)}.`}`.trim());
-  say(v.published ? "It is listed on the website." : "It is not listed on the website. The owner decides what is listed.");
+  say("Private scores of others are not listed. To be listed, enter the public leaderboard: node spinbench.mjs enter DIR-or-FILE --name YOU");
 }
 
 /** Null when the provider gave no count, or nonsense such as 0. */
@@ -653,6 +615,7 @@ export async function main(argv: string[]): Promise<void> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "help" || argv.includes("--help") || cmd === "-h") { say(HELP); return; }
   if (cmd === "--version" || cmd === "version") { say(DATA.version); return; }
+  if (cmd === "key") throw new Stop(`the private puzzles are no longer given out: they are for official runs. Enter the public leaderboard instead: node spinbench.mjs enter DIR-or-FILE --name YOU`);
   const { words, opt } = parseArgs(rest);
   const only = (...ks: string[]) => { for (const k of opt.keys()) if (!ks.includes(k)) throw new Stop(`"${cmd}" does not take --${k}`); };
   const one = (what: string) => { if (words.length !== 1) throw new Stop(`usage: node spinbench.mjs ${cmd} ${what}`); return words[0]!; };
@@ -667,7 +630,19 @@ export async function main(argv: string[]): Promise<void> {
       for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), prompt: p.prompt }));
       return;
     }
-    case "key": none(); only("run", "model", "build", "effort", "max-tokens", "name", "contact", "agree", "out", "open", "method"); return newKey(opt);
+    case "enter": only("model", "method", "name", "final", "incomplete"); return await enter(one("DIR-or-FILE --name YOU"), opt);
+    case "entry": only(); sayRow((await api("entry", { key: lastKey(one("DIR-or-FILE")) })) as Row); return;
+    case "withdraw": {
+      only("yes");
+      const what = one("DIR-or-FILE --yes"), first = lastKey(what);
+      if (!opt.has("yes")) throw new Stop("this takes the entry off the leaderboard and erases its answers on the server, for good. Add --yes to do it");
+      for (const { key } of savedKeys(what)) {
+        try { await api("entry", { method: "DELETE", key }); } catch (e) { if (e instanceof Lost || (key === first && !/unknown key/.test((e as Error).message))) throw e; }
+      }
+      rmSync(entryKey(what), { force: true });
+      say("Taken off the leaderboard. The files on this computer are still there.");
+      return;
+    }
     case "submit": only("final", "incomplete"); return submit(one("DIR [--final]"), opt.has("final"), opt.has("incomplete"));
     case "status": only(); return await showMine((await api("me", { key: keyOf(one("DIR")) })) as Mine);
     case "delete": {
