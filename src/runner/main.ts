@@ -69,7 +69,8 @@ Instructions for people and agents: ${DATA.site}/agent.txt
                          take credit: each is optional and shown to everyone with the entry
         --no-llm         no language model had a part in it: a program that people wrote. Shown with *
         --final          enter. Without it the answers are only checked. The name, the model, the method
-                         and the score are then public; the answers are kept but not shown
+                         and the score are then public, and anyone can replay the moves;
+                         the text around the moves is not shown
         --incomplete     enter although some puzzles have no answer; they score 0
    node spinbench.mjs update DIR-or-FILE         change your entry: send better answers from the same file, or give any
         of the options above; what you leave out stays. --email " " takes one away, --llm takes the * away.
@@ -507,7 +508,7 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
   const keyFile = entryKey(what), sent = createHash("sha256").update(body).digest("hex").slice(0, 16), was = savedKey(what), same = was?.sent === sent;
   if (was && !same && (await known(was.key))) throw new Stop(`${what} is on the leaderboard already. To change it: node spinbench.mjs update ${quote(what)} --final, with what should change`);
   sayCounts((await api("answers?public=1&check=1", { body, json: true })) as Parameters<typeof sayCounts>[0]);
-  say(`Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")}`);
+  say(`Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")} | the moves of the answers`);
   const open = PUZZLES.filter((p) => !have.has(p.id)).length;
   if (!opt.has("final")) { say(`Nothing is entered yet. To enter: the same command with --final${open ? " --incomplete" : ""}`); return; }
   if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer yet and would score 0. To enter without, add --incomplete. Nothing was entered`);
