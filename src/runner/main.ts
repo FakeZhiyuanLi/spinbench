@@ -67,13 +67,16 @@ Instructions for people and agents: ${DATA.site}/agent.txt
         --model NAME     the model or program to show (default for a folder: the model of the run)
         --method TEXT    what you used, in up to 120 characters, such as "Opus 5.6 in Claude Code, wrote
                          a beam search" (default for a folder: no tools, with the effort of the run)
+        --github USER  --social URL  --website URL  --email ADDRESS
+                         take credit: each is optional and shown to everyone with the entry
+        --no-llm         no language model had a part in it: a program that people wrote. Shown with *
         --final          enter. Without it the answers are only checked. The name, the model, the method
                          and the score are then public; the answers are kept but not shown
         --incomplete     enter although some puzzles have no answer; they score 0
    node spinbench.mjs entry DIR-or-FILE          show the entry
    node spinbench.mjs withdraw DIR-or-FILE --yes  take it off, with its answers
    Enter again when the answers improve, up to ten times a day. The same model, method and name again
-   shows only its highest score.
+   shows only its highest score. To change the name or the credit, withdraw and enter again.
 
    The private puzzles are for official runs only. A folder with a key from before 2026-12-26 still
    works with run --private, prompts --private, submit, status and delete.
@@ -94,8 +97,8 @@ const note = (s: string) => process.stderr.write(`${s}\n`);
 
 // ------------------------------------------------------------------ arguments
 
-const FLAGS = new Set(["final", "incomplete", "yes", "help", "open"]);
-const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "method"]);
+const FLAGS = new Set(["final", "incomplete", "yes", "help", "open", "no-llm"]);
+const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "method", "github", "social", "website", "email"]);
 function parseArgs(argv: string[]): { words: string[]; opt: Map<string, string> } {
   const words: string[] = [], opt = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
@@ -510,12 +513,14 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
   if (!name) throw new Stop("--name is missing: your name or nickname, shown with the score");
   const long = answers.filter((a) => a.text.length > MAX_TEXT);
   if (long.length) say(long.length === 1 ? "1 reply is over 64 KB. The server does not take it, so it scores 0." : `${long.length} replies are over 64 KB. The server does not take them, so they score 0.`);
-  const body = JSON.stringify({ model, method, name, answers: answers.map((a) => line(a.text.length > MAX_TEXT ? { ...a, text: "" } : a)).join("") });
+  const llm = !opt.has("no-llm");
+  const credit = Object.fromEntries(["github", "social", "website", "email"].flatMap((k) => (opt.has(k) ? [[k, opt.get(k)!]] : [])));
+  const body = JSON.stringify({ model, method, name, llm, credit, answers: answers.map((a) => line(a.text.length > MAX_TEXT ? { ...a, text: "" } : a)).join("") });
   if (Buffer.byteLength(body) > MAX_BODY) throw new Stop(`the answers are ${(Buffer.byteLength(body) / 1024 / 1024).toFixed(1)} MB together and the server takes ${MAX_BODY / 1024 / 1024} MB`);
   const c = (await api("answers?public=1&check=1", { body, json: true })) as { answered: number; missing: number; listless: number };
   say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
   if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
-  say(`Shown to everyone: ${model} | ${method} | by ${name}`);
+  say(`Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")}`);
   const open = PUZZLES.filter((p) => !have.has(p.id)).length;
   if (!opt.has("final")) { say(`Nothing is entered yet. To enter: the same command with --final${open ? " --incomplete" : ""}`); return; }
   if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer yet and would score 0. To enter without, add --incomplete. Nothing was entered`);
@@ -567,7 +572,7 @@ async function showMine(v: Mine): Promise<void> {
     if (now?.set) say(`This runner is older than the private puzzles. For SpinBench's own runs on them, see ${DATA.site}/#official`);
   }
   say(`Answered ${s.answered}, legal to the end ${s.legal}. ${s.uncounted ? (open ? "" : uncountedWords(s.uncounted)) : `Output tokens: ${big(s.tokens)}.`}`.trim());
-  say("Private scores of others are not listed. To be listed, enter the public leaderboard: node spinbench.mjs enter DIR-or-FILE --name YOU");
+  say("To enter the public leaderboard: node spinbench.mjs enter DIR-or-FILE --name YOU");
 }
 
 /** Null when the provider gave no count, or nonsense such as 0. */
@@ -630,7 +635,7 @@ export async function main(argv: string[]): Promise<void> {
       for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), prompt: p.prompt }));
       return;
     }
-    case "enter": only("model", "method", "name", "final", "incomplete"); return await enter(one("DIR-or-FILE --name YOU"), opt);
+    case "enter": only("model", "method", "name", "final", "incomplete", "no-llm", "github", "social", "website", "email"); return await enter(one("DIR-or-FILE --name YOU"), opt);
     case "entry": only(); sayRow((await api("entry", { key: lastKey(one("DIR-or-FILE")) })) as Row); return;
     case "withdraw": {
       only("yes");
