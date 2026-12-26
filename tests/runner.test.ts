@@ -16,18 +16,18 @@ const cli = (...args: string[]) => {
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
-/** A legal answer to T1-016 that sends 4. */
+/** A legal answer to T1-008 that sends 4. */
 const LINE = [
-  { piece: "Z", cells: [[8, 3], [9, 3], [7, 4], [8, 4]] },
-  { piece: "L", cells: [[1, 3], [2, 3], [1, 4], [1, 5]] },
+  { piece: "J", cells: [[6, 3], [7, 3], [8, 3], [6, 4]] },
+  { piece: "Z", cells: [[1, 3], [1, 4], [2, 4], [2, 5]] },
   { piece: "I", cells: [[0, 0], [0, 1], [0, 2], [0, 3]] },
 ];
 const reply = (placements: unknown) => `My plan:\n\n\`\`\`json\n${JSON.stringify({ placements })}\n\`\`\``;
-const puzzle = data.puzzles.find((p) => p.id === "T1-016")!;
+const puzzle = data.puzzles.find((p) => p.id === "T1-008")!;
 
-test("holds 50 puzzles, each with its own prompt", () => {
-  expect(new Set(data.puzzles.map((p) => p.id)).size).toBe(50);
-  expect(new Set(data.puzzles.map((p) => p.prompt)).size).toBe(50);
+test("holds 200 puzzles, each with its own prompt", () => {
+  expect(new Set(data.puzzles.map((p) => p.id)).size).toBe(200);
+  expect(new Set(data.puzzles.map((p) => p.prompt)).size).toBe(200);
 });
 
 test("counts the attack of a legal line, and only the legal start of an illegal one", () => {
@@ -40,12 +40,12 @@ test("counts the attack of a legal line, and only the legal start of an illegal 
 
 test("the built file gives the prompts and scores a file of answers", () => {
   const prompts = cli("prompts").out.trim().split("\n").map((l) => JSON.parse(l));
-  expect(prompts).toHaveLength(50);
+  expect(prompts).toHaveLength(200);
   expect(prompts.find((p) => p.id === puzzle.id).prompt).toBe(puzzle.prompt);
   writeFileSync(join(dir, "answers.jsonl"), JSON.stringify({ id: puzzle.id, text: reply(LINE), tokensOut: 900 }) + "\n");
   const s = cli("score", "answers.jsonl");
   expect(s.code).toBe(0);
-  expect(s.out).toContain("Attack sent so far: 4 on 1 of the 50 puzzles");
+  expect(s.out).toContain("Attack sent so far: 4 on 1 of the 200 puzzles");
 });
 
 test("runs a model once per puzzle and keeps its replies", () => {

@@ -4,7 +4,7 @@ import { parseSingleShot } from "../parse";
 import type { BenchPuzzle } from "../types";
 
 export interface RunnerPuzzle {
-  /** The short id used on the website, e.g. "T1-016". */
+  /** The short id used on the website, e.g. "T1-008". */
   readonly id: string;
   readonly pieces: number;
   readonly board: BenchPuzzle["board"];

@@ -49,9 +49,9 @@ export async function buildRunner(d: Omit<RunnerData, "head">): Promise<string> 
  * One file, no packages. Needs Node 20 or newer. Start with: node spinbench.mjs --help
  *
  * It sends each prompt to the model you name, and nowhere else. Practice runs send nothing to
- * SpinBench; only "enter", "update", "entry", "withdraw" and the commands for a private key talk to ${d.site}.
+ * SpinBench; only "enter", "update", "entry" and "withdraw" talk to ${d.site}.
  *
- * SpinBench's own code, and the 50 public puzzles in this file (MIT):
+ * SpinBench's own code, and the ${d.puzzles.length} puzzles in this file (MIT):
 ${licence(OWN_LICENCE)}
  *
  * The Tetris engine in it, @haelp/teto 4.2.7 (MIT):
@@ -75,8 +75,7 @@ export function runnerDataFrom(dir: string): Omit<RunnerData, "head"> {
     if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
     return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
   });
-  const privateRuns = s.privateRuns.map((r: any) => ({ name: r.name, effort: r.effort, attack: r.attack, puzzles: r.puzzles }));
-  return { version: s.built, set: s.set, site: `https://${s.site}`, puzzles, leaderboard: rows, privateRuns };
+  return { version: s.built, set: s.set, site: `https://${s.site}`, puzzles, leaderboard: rows };
 }
 
 if (import.meta.main) {
