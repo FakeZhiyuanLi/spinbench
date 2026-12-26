@@ -49,7 +49,7 @@ export async function buildRunner(d: Omit<RunnerData, "head">): Promise<string> 
  * One file, no packages. Needs Node 20 or newer. Start with: node spinbench.mjs --help
  *
  * It sends each prompt to the model you name, and nowhere else. Practice runs send nothing to
- * SpinBench; only "key", "run --private", "submit", "status" and "delete" talk to ${d.site}.
+ * SpinBench; only "key", "run --private", "prompts --private", "submit", "status" and "delete" talk to ${d.site}.
  *
  * SpinBench's own code, and the 50 public puzzles in this file (MIT):
 ${licence(OWN_LICENCE)}

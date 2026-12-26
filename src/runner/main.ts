@@ -73,6 +73,13 @@ Instructions for people and agents: ${DATA.site}/agent.txt
    node spinbench.mjs run --private DIR --api ... --model MODEL
    node spinbench.mjs submit DIR            check the answers; nothing is used up
    node spinbench.mjs submit DIR --final    hand them in, once
+   Open category (any method: tools, code, many tries, or a program without a model):
+   node spinbench.mjs key --open --run DIR-or-FILE --model NAME --method "WHAT YOU USED"
+                          --name YOU --contact YOU@EXAMPLE --agree
+                                            FILE: your answers to the public puzzles, as for "score"
+   node spinbench.mjs prompts --private DIR get the private puzzles; write DIR/answers.jsonl yourself,
+                                            or use run --private DIR --cmd; then submit as above
+
    node spinbench.mjs status DIR            deadline and score
    node spinbench.mjs delete DIR --yes      erase the key, contact, answers and score on the server
 
@@ -82,6 +89,7 @@ Instructions for people and agents: ${DATA.site}/agent.txt
 3. Your own harness
 
    node spinbench.mjs prompts               the public prompts, one JSON object per line: {id, prompt}
+        --open                              with pieces, board, hold and queue as data too
    node spinbench.mjs score FILE            score lines of {id, text, tokensOut}
 `;
 
@@ -91,8 +99,8 @@ const note = (s: string) => process.stderr.write(`${s}\n`);
 
 // ------------------------------------------------------------------ arguments
 
-const FLAGS = new Set(["agree", "final", "incomplete", "yes", "help"]);
-const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "contact", "run", "build"]);
+const FLAGS = new Set(["agree", "final", "incomplete", "yes", "help", "open"]);
+const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private", "name", "contact", "run", "build", "method"]);
 function parseArgs(argv: string[]): { words: string[]; opt: Map<string, string> } {
   const words: string[] = [], opt = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
@@ -119,9 +127,11 @@ const maxTokens = (opt: Map<string, string>): number | undefined => whole(opt, "
 // ------------------------------------------------------------------ files
 
 interface AnswerLine { readonly id: string; readonly text: string; readonly stop?: string | null; readonly tokensIn?: number | null; readonly tokensOut?: number | null; readonly seconds?: number; readonly model?: string | null; /** Its thinking ended in the same few lines again and again. */ readonly circles?: boolean; /** How many replies at a time to reckon with in the time estimates. */ readonly jobs?: number }
+/** What the key of an open entry was asked for with: it may have no run behind it. */
+interface OpenEntry { readonly category: "open"; readonly model: string; readonly method: string }
 interface Settings { readonly runner: string; /** RunnerData.set of a public run. */ readonly set?: string; readonly model: string; readonly api: string; readonly baseUrl?: string; readonly cmdSha?: string; readonly effort?: string; readonly maxTokens?: number; readonly private: boolean; readonly started: string }
 
-/** With `own`, a file the runner wrote: a repeated id keeps its first reply instead of being a fault. */
+/** With `own`, a file the runner wrote: a repeated id keeps its first reply, and half a last line is left out, instead of being a fault. */
 function readLines(file: string, own = false): AnswerLine[] {
   if (!existsSync(file)) return [];
   const rows = readFileSync(file, "utf8").replace(/^\uFEFF/, "").split("\n");
@@ -131,7 +141,7 @@ function readLines(file: string, own = false): AnswerLine[] {
     let v: any;
     try { v = JSON.parse(raw); } catch {
       // A run that was killed can leave half a line at the end; that puzzle is asked again.
-      if (i === rows.length - 1) return;
+      if (own && i === rows.length - 1) return;
       throw new Stop(`${file}, line ${i + 1}: not JSON`);
     }
     if (typeof v?.id !== "string" || typeof v?.text !== "string") throw new Stop(`${file}, line ${i + 1}: needs "id" and "text"`);
@@ -244,7 +254,9 @@ async function run(opt: Map<string, string>): Promise<void> {
     runner: DATA.version, ...(priv ? {} : { set: DATA.set }), model, api: t.api, ...(t.api === "cmd" ? { cmdSha: createHash("sha256").update(t.cmd).digest("hex").slice(0, 16) } : { ...(t.api === "claude-code" ? {} : { baseUrl: t.baseUrl }), effort: t.effort ?? "default", ...(t.maxTokens ? { maxTokens: t.maxTokens } : {}) }),
     private: !!priv, started: new Date().toISOString(),
   };
-  if (priv && existsSync(join(dir, "declared.json"))) {
+  // An open entry may do as it likes: another model or command for the rest, or a program of its own for a part.
+  const free = !!priv && isOpen(dir);
+  if (priv && !free && existsSync(join(dir, "declared.json"))) {
     // The score is listed with these settings, so the run must have them.
     const said = readJson<Settings>(join(dir, "declared.json"));
     const of = (s: Settings) => JSON.stringify([s.model, s.api, s.cmdSha ?? s.baseUrl ?? null, s.effort ?? null, s.maxTokens ?? null]);
@@ -252,14 +264,14 @@ async function run(opt: Map<string, string>): Promise<void> {
   }
   const setFile = join(dir, "run.json"), ansFile = join(dir, "answers.jsonl");
   const answers = new Map(readLines(ansFile, true).map((a) => [a.id, a]));
-  if (existsSync(setFile)) {
+  if (existsSync(setFile) && !free) {
     const was = readJson<Settings>(setFile);
     const same = (s: Settings) => JSON.stringify([s.model, s.api, s.cmdSha ?? s.baseUrl, s.effort ?? null, s.maxTokens ?? null, s.private]);
     if (answers.size && !priv) checkSet(dir, was);
     if (answers.size && same(was) !== same(settings)) throw new Stop(`${dir} holds answers made with other settings (see run.json). One run is one model with one setting: use the same ones, or ${priv ? "ask for another key" : "another --out"}`);
     if (!answers.size) writeWhole(setFile, JSON.stringify(settings, null, 1) + "\n");
   } else {
-    if (answers.size) throw new Stop(`${dir} has answers but no run.json: use another folder`);
+    if (answers.size && !free) throw new Stop(`${dir} has answers but no run.json: use another folder`);
     writeWhole(setFile, JSON.stringify(settings, null, 1) + "\n");
   }
 
@@ -383,12 +395,12 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   const name = s?.model ?? "Your model";
   const attack = sum(rows.map((r) => r.attack)), full = rows.length === PUZZLES.length;
   if (full) {
-    say(`Attack sent on the ${PUZZLES.length} public puzzles, one reply each, and the output tokens it took:`);
+    say(`Attack sent on the ${PUZZLES.length} public puzzles, ${s ? "one reply each, " : ""}and the output tokens it took. The website's rows used no tools:`);
     // A total with replies left out would look cheaper than it was.
     const counts = rows.map((r) => tokensOf(answers.get(r.id)!)), tokens = counts.includes(null) ? undefined : sum(counts as number[]);
     const table = [...DATA.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
     for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${(r.tokens ? big(r.tokens) : "-").padStart(5)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
-    say("  One try per puzzle, so small gaps mean little.");
+    say(s ? "  One try per puzzle, so small gaps mean little." : "  The website's rows had one try per puzzle, so small gaps mean little.");
   } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles. Not comparable until all are answered.`);
   say(`Legal to the end: ${rows.filter((r) => !r.problem).length} of ${rows.length}.`);
 
@@ -456,6 +468,8 @@ function score(what: string): void {
 
 // ------------------------------------------------------------------ the private set
 
+/** Whether the key of this folder is for the open category. */
+const isOpen = (dir: string): boolean => existsSync(join(dir, "declared.json")) && "category" in readJson<object>(join(dir, "declared.json"));
 const keyOf = (dir: string): string => {
   const f = join(dir, "key.txt");
   if (!existsSync(f)) throw new Stop(`${f} does not exist: make the folder with the "key" command first`);
@@ -478,20 +492,19 @@ async function api(path: string, o: { key?: string; method?: string; body?: stri
 
 async function newKey(opt: Map<string, string>): Promise<void> {
   const need = (k: string, why: string) => opt.get(k) ?? (() => { throw new Stop(`--${k} is missing: ${why}`); })();
-  const from = need("run", "the folder of your public run. Run the public puzzles first: the key takes the model and its settings from there");
+  const from = need("run", opt.has("open") ? "a file with your answers to the public puzzles, or the folder of a public run" : "the folder of your public run. Run the public puzzles first: the key takes the model and its settings from there");
+  if (opt.has("open")) return openKey(opt, from);
+  if (opt.has("method")) throw new Stop("--method goes with --open: it says what an entry in the open category used");
   if (!existsSync(join(from, "run.json")) || !existsSync(join(from, "answers.jsonl"))) throw new Stop(`${from} is not the folder of a run`);
   const ran = readJson<Settings>(join(from, "run.json"));
   if (ran.private) throw new Stop("--run takes the folder of a public run");
   checkSet(from, ran);
-  const byId = new Map(PUZZLES.map((p) => [p.id, p]));
-  if (!readLines(join(from, "answers.jsonl"), true).some((a) => byId.has(a.id) && scoreReply(byId.get(a.id)!, a.text).placed)) throw new Stop("that run has no answer with a legal placement yet, so the private puzzles would only cost you time. Get one real answer on the public ones first");
+  if (!placedOne(readLines(join(from, "answers.jsonl"), true))) throw new Stop("that run has no answer with a legal placement yet, so the private puzzles would only cost you time. Get one real answer on the public ones first");
   // "opus" does not say which model ran; the answers do.
   const ids = new Set(readLines(join(from, "answers.jsonl"), true).map((a) => a.model).filter(Boolean));
   const model = opt.get("model") ?? (ran.api === "claude-code" && !/\d/.test(ran.model) ? (ids.size === 1 ? [...ids][0]! : "") : ran.model);
   if (!model || (!opt.has("model") && (model.length > 60 || /^[/~.]|\\|^[a-z]:/i.test(model)))) throw new Stop(`--model is missing: "${ran.model}" is no good name to show with the score. Give the full name of the model`);
-  const name = need("name", "your name or nickname, shown with the score");
-  const contact = need("contact", "an email address or handle, kept private");
-  if (!opt.has("agree")) throw new Stop("--agree is missing. It means: I will not post, share or train on the puzzles. The person who runs this must decide that, not an agent");
+  const { name, contact } = person(opt);
   // A command's settings are inside it, where the runner does not look.
   if (ran.api === "cmd" && (!opt.has("effort") || !opt.has("max-tokens"))) throw new Stop("your run used --cmd, so say what it sets: --effort and --max-tokens, each a value or \"default\"");
   // A local server may ignore the effort it is sent, so its own setting can be stated.
@@ -499,7 +512,45 @@ async function newKey(opt: Map<string, string>): Promise<void> {
   for (const k of ["effort", "max-tokens"]) if (opt.has(k) && ran.api !== "cmd" && !(local && k === "effort")) throw new Stop(`--${k} comes from your public run`);
   const effort = opt.get("effort") ?? ran.effort ?? "default", maxTokens = opt.get("max-tokens") ?? String(ran.maxTokens ?? "default");
   if (local && !opt.has("build")) throw new Stop("--build is missing: the exact build of your local model, with its quantization, such as \"Q4_K_M, llama.cpp\"");
-  const dir = resolve(opt.get("out") ?? `spinbench-private-${slug(model)}`);
+  const at = await saveKey(opt, model, ran, { model, name, contact, agree: true, effort, maxTokens, ...(opt.has("build") ? { build: opt.get("build") } : {}) });
+  say(`Listed as: ${model}, effort ${effort}, output limit ${maxTokens}${opt.has("build") ? `, ${opt.get("build")}` : ""}.`);
+  say(`Next, with the same options as your public run: node spinbench.mjs run --private ${at} --api ... --model ...`);
+}
+
+const placedOne = (answers: readonly AnswerLine[]): boolean => {
+  const byId = new Map(PUZZLES.map((p) => [p.id, p]));
+  return answers.some((a) => byId.has(a.id) && scoreReply(byId.get(a.id)!, a.text).placed);
+};
+function person(opt: Map<string, string>): { name: string; contact: string } {
+  const name = opt.get("name"), contact = opt.get("contact");
+  if (!name) throw new Stop("--name is missing: your name or nickname, shown with the score");
+  if (!contact) throw new Stop("--contact is missing: an email address or handle, kept private");
+  if (!opt.has("agree")) throw new Stop("--agree is missing. It means: I will not post, share or train on the puzzles. The person who runs this must decide that, not an agent");
+  return { name, contact };
+}
+
+/** A key for the open category. `from` is a run's folder, or a file of answers to the public puzzles that were made in any way. */
+async function openKey(opt: Map<string, string>, from: string): Promise<void> {
+  for (const k of ["effort", "max-tokens", "build"]) if (opt.has(k)) throw new Stop(`--${k} does not go with --open: put what matters in --method`);
+  const isDir = existsSync(join(from, "answers.jsonl")), file = isDir ? join(from, "answers.jsonl") : from;
+  if (!existsSync(file) || statSync(file).isDirectory()) throw new Stop(`${from} has no answers: --run takes the folder of a public run, or a file of answers to the public puzzles`);
+  if (isDir && existsSync(join(from, "run.json"))) {
+    const ran = readJson<Settings>(join(from, "run.json"));
+    if (ran.private) throw new Stop("--run takes answers to the public puzzles");
+    checkSet(from, ran);
+  }
+  if (!placedOne(readLines(file, isDir))) throw new Stop("those answers have no legal placement yet, so the private puzzles would only cost you time. Get one real answer on the public ones first");
+  const model = opt.get("model"), method = opt.get("method");
+  if (!model) throw new Stop("--model is missing: the name to show, of the model or of the program");
+  if (!method) throw new Stop("--method is missing: what you used, in up to 120 characters, such as \"Opus 5.6 in Claude Code, wrote a beam search\"");
+  const at = await saveKey(opt, model, { category: "open", model, method }, { model, ...person(opt), agree: true, category: "open", method });
+  say(`Listed as: ${model}, open category, ${method}.`);
+  say(`Next: node spinbench.mjs prompts --private ${at}`);
+}
+
+/** Asks for the key and keeps it in a new folder, which it returns as it is written in a command. */
+async function saveKey(opt: Map<string, string>, model: string, declared: Settings | OpenEntry, request: object): Promise<string> {
+  const short = opt.get("out") ?? `spinbench-private-${slug(model)}`, dir = resolve(short);
   if (existsSync(dir)) throw new Stop(`${dir} exists already: use another --out`);
   // The folder first: a key that cannot be saved would be lost.
   const file = join(dir, "key.txt");
@@ -509,23 +560,35 @@ async function newKey(opt: Map<string, string>): Promise<void> {
     chmodSync(file, 0o600);
     writeFileSync(join(dir, "PRIVATE.txt"), PRIVATE_NOTE);
     writeFileSync(join(dir, ".gitignore"), "*\n");
-    writeFileSync(join(dir, "declared.json"), JSON.stringify(ran, null, 1) + "\n");
+    writeFileSync(join(dir, "declared.json"), JSON.stringify(declared, null, 1) + "\n");
   } catch (e) { throw new Stop(`cannot write to ${dir}: ${(e as Error).message}`); }
   let key: string;
   try {
-    key = ((await api("requests", { body: JSON.stringify({ model, name, contact, agree: true, effort, maxTokens, ...(opt.has("build") ? { build: opt.get("build") } : {}) }), json: true })) as { key: string }).key;
+    key = ((await api("requests", { body: JSON.stringify(request), json: true })) as { key: string }).key;
   } catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
   try { writeFileSync(file, `${key}\n`); } catch { say(`Could not save the key. Put it in ${file} yourself: ${key}`); }
   say(`Your key is in ${join(dir, "key.txt")}. The 14 days start when the prompts are downloaded.`);
   say("Use only a service that does not train on what you send (see PRIVATE.txt in the folder).");
-  say(`Listed as: ${model}, effort ${effort}, output limit ${maxTokens}${opt.has("build") ? `, ${opt.get("build")}` : ""}.`);
-  say(`Next, with the same options as your public run: node spinbench.mjs run --private ${quote(opt.get("out") ?? `spinbench-private-${slug(model)}`)} --api ... --model ...`);
+  return quote(short);
 }
 
-interface Mine { state: string; model: string; deadline: string | null; published: boolean; score: { puzzles: number; answered: number; uncounted: number; tokens: number; legal: number; attack: number; byPieces: { pieces: number; puzzles: number; attack: number }[] } | null }
+/** The private puzzles for a program or harness of the user's own, which writes answers.jsonl beside them. */
+async function fetchPrompts(dir: string): Promise<void> {
+  const file = join(dir, "prompts.jsonl"), key = keyOf(dir);
+  if (!existsSync(file)) {
+    writeWhole(file, (await api("puzzles", { key })) as string, 0o600);
+    say("Downloaded the private puzzles. The key now works for 14 days.");
+  }
+  say(`Puzzles: ${file}`);
+  say(`Write ${join(dir, "answers.jsonl")}, one line per puzzle: {"id":"q001","text":"...","tokensOut":null}. "text" holds the JSON object that the prompt describes: {"placements":[...]}.`);
+  say(`Then: node spinbench.mjs submit ${quote(dir)}`);
+}
+
+interface Mine { state: string; /** None from a server before the categories. */ category?: string; model: string; deadline: string | null; published: boolean; score: { puzzles: number; answered: number; uncounted: number; tokens: number; legal: number; attack: number; byPieces: { pieces: number; puzzles: number; attack: number }[] } | null }
 const WORDS: Record<string, string> = { ready: "ready; the first download starts the 14 days", started: "open", scoring: "being scored now; ask again in a minute", done: "scored already", expired: "past its 14 days, or for an earlier set of puzzles (then get a new key)", revoked: "closed" };
 async function showMine(v: Mine): Promise<void> {
-  say(`${v.model}: ${v.score ? "scored" : WORDS[v.state] ?? v.state}${v.state === "started" ? ` until ${v.deadline}` : ""}`);
+  const open = v.category === "open";
+  say(`${v.model}${open ? ", open category" : ""}: ${v.score ? "scored" : WORDS[v.state] ?? v.state}${v.state === "started" ? ` until ${v.deadline}` : ""}`);
   if (!v.score) return;
   const { score: s } = v, short = sum(s.byPieces.filter((g) => g.pieces <= 8).map((g) => g.attack));
   say(`Attack sent: ${s.attack} on ${s.puzzles} puzzles (${short} with 4 to 8 pieces, ${s.attack - short} with 9 to 18).`);
@@ -533,15 +596,15 @@ async function showMine(v: Mine): Promise<void> {
   // An older runner has the totals of older private puzzles, so ask the server which set it scores.
   const now = (await api("status").catch(() => null)) as { set?: string } | null;
   if (now?.set === DATA.set) {
-    say("Attack and attack per puzzle, beside the website's own runs on the same puzzles:");
-    const table = [...DATA.privateRuns.map((r) => ({ ...r, name: `${r.name}, effort ${r.effort}` })), { name: `${v.model}  <- this run`, attack: s.attack, puzzles: s.puzzles }];
+    say("Attack and attack per puzzle, beside the website's own runs on the same puzzles, which used no tools:");
+    const table = [...DATA.privateRuns.map((r) => ({ ...r, name: `${r.name}, effort ${r.effort}` })), { name: `${v.model}  <- this run${open ? ", open category" : ""}`, attack: s.attack, puzzles: s.puzzles }];
     for (const r of table.sort((a, b) => b.attack / b.puzzles - a.attack / a.puzzles)) row(r.attack, r.puzzles, r.name);
-    say("  One try per puzzle, so small gaps mean little.");
+    say(open ? "  The website's runs had one try per puzzle, so small gaps mean little." : "  One try per puzzle, so small gaps mean little.");
   } else {
     say(`Attack per puzzle: ${(s.attack / s.puzzles).toFixed(1)}.`);
     if (now?.set) say(`This runner is older than the private puzzles. For the website's own runs on them, see ${DATA.site}/submit.html`);
   }
-  say(`Answered ${s.answered}, legal to the end ${s.legal}. ${s.uncounted ? uncountedWords(s.uncounted) : `Output tokens: ${big(s.tokens)}.`}`);
+  say(`Answered ${s.answered}, legal to the end ${s.legal}. ${s.uncounted ? (open ? "" : uncountedWords(s.uncounted)) : `Output tokens: ${big(s.tokens)}.`}`.trim());
   say(v.published ? "It is listed on the website." : "It is not listed on the website. The owner decides what is listed.");
 }
 
@@ -552,7 +615,8 @@ const uncountedWords = (n: number) => `${n} ${n === 1 ? "reply has" : "replies h
 const sizeOf = (xs: readonly AnswerLine[]) => sum(xs.map((a) => Buffer.byteLength(line(a))));
 async function submit(dir: string, final: boolean, incomplete: boolean): Promise<void> {
   const key = keyOf(dir), file = join(dir, "prompts.jsonl");
-  const all = readLines(join(dir, "answers.jsonl"), true), have = new Set(all.map((a) => a.id));
+  // An open entry writes this file itself, so a slip in it must be said, not mended.
+  const free = isOpen(dir), all = readLines(join(dir, "answers.jsonl"), !free), have = new Set(all.map((a) => a.id));
   if (!all.length) throw new Stop("no answers in this folder yet");
   // One over the limit goes without its text, because its tokens count in the total.
   const long = all.filter((a) => a.text.length > MAX_TEXT), send = all.map((a) => (a.text.length > MAX_TEXT ? { ...a, text: "" } : a));
@@ -561,11 +625,12 @@ async function submit(dir: string, final: boolean, incomplete: boolean): Promise
   const size = sizeOf(send), mb = (n: number) => (n / 1024 / 1024).toFixed(1);
   if (size > MAX_BODY) throw new Stop(`the answers are ${mb(size)} MB together and the server takes ${mb(MAX_BODY)} MB. Nothing was used up`);
   const open = existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter((l) => !have.has(JSON.parse(l).id)).length : 0;
-  const todo = `${open === 1 ? "1 prompt was" : `${open} prompts were`} never answered and would score 0: run the "run --private" command again first`;
+  const todo = free ? `${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no line in ${join(dir, "answers.jsonl")} and would score 0: add ${open === 1 ? "it" : "them"} first` : `${open === 1 ? "1 prompt was" : `${open} prompts were`} never answered and would score 0: run the "run --private" command again first`;
   if (final && open && !incomplete) throw new Stop(`${todo}. To hand in without them, add --incomplete. Nothing was used up`);
   const body = send.map(line).join("");
-  const c = (await api("answers?check=1", { key, body })) as { answered: number; missing: number; uncounted: number };
-  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}${c.uncounted ? ` ${uncountedWords(c.uncounted)}` : ""}`);
+  const c = (await api("answers?check=1", { key, body })) as { answered: number; missing: number; uncounted: number; tokens: number; listless?: number };
+  say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}${c.uncounted && !(free && !c.tokens) ? ` ${uncountedWords(c.uncounted)}` : ""}`);
+  if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
   if (!final) {
     say(open ? `${todo}. Nothing is used up yet.` : `Nothing is used up yet. To hand them in, once: node spinbench.mjs submit ${quote(dir)} --final`);
     return;
@@ -595,8 +660,14 @@ export async function main(argv: string[]): Promise<void> {
   switch (cmd) {
     case "run": none(); only("api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "private"); return run(opt);
     case "score": only(); return score(one("DIR or FILE"));
-    case "prompts": none(); only(); for (const p of PUZZLES) say(JSON.stringify({ id: p.id, prompt: p.prompt })); return;
-    case "key": none(); only("run", "model", "build", "effort", "max-tokens", "name", "contact", "agree", "out"); return newKey(opt);
+    case "prompts": {
+      none(); only("open", "private");
+      const dir = opt.get("private");
+      if (dir) return fetchPrompts(dir);
+      for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), prompt: p.prompt }));
+      return;
+    }
+    case "key": none(); only("run", "model", "build", "effort", "max-tokens", "name", "contact", "agree", "out", "open", "method"); return newKey(opt);
     case "submit": only("final", "incomplete"); return submit(one("DIR [--final]"), opt.has("final"), opt.has("incomplete"));
     case "status": only(); return await showMine((await api("me", { key: keyOf(one("DIR")) })) as Mine);
     case "delete": {

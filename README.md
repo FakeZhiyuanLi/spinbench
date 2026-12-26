@@ -28,7 +28,14 @@ node spinbench.mjs run --api openai --model MODEL --limit 2
 
 ## Rules
 
-- One reply per puzzle, and no tools.
+There are two categories, never ranked together:
+
+- **No tools**: one reply per puzzle, and nothing else.
+- **Open**: any method. Tools, code, many tries, or a program without a model.
+  [How to enter](https://spinbench.betanine.dev/run.html#open).
+
+In both:
+
 - An illegal placement ends the answer. The placements before it count.
 - No limit on tokens. The results show how many each model used.
 
