@@ -71,9 +71,9 @@ export function runnerDataFrom(dir: string): Omit<RunnerData, "head"> {
     return { id: shortId(r.id), pieces: r.pieces, board: r.board, hold: r.hold, queue: r.queue, prompt: r.prompt };
   });
   const s = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-  const rows = [...s.leaderboard, { name: "Greedy play (a simple bot)", ...s.greedy }].map((r: any) => {
+  const rows = [...s.leaderboard, ...s.atMedium, { name: "Greedy play (a simple bot)", ...s.greedy }].map((r: any) => {
     if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
-    return { name: r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
+    return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
   });
   const privateRuns = s.privateRuns.map((r: any) => ({ name: r.name, effort: r.effort, attack: r.attack, puzzles: r.puzzles }));
   return { version: s.built, set: s.set, site: `https://${s.site}`, puzzles, leaderboard: rows, privateRuns };
