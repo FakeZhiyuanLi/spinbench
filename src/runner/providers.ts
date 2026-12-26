@@ -62,7 +62,7 @@ export const isLocal = (host: string): boolean => {
 };
 
 const TRIES = 6;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Asks once, and again only when no reply arrived. */
 export async function ask(t: Target, prompt: string, log: (m: string) => void, heard: Heard = { thinking: "", chars: 0 }): Promise<Reply> {
@@ -83,9 +83,10 @@ export async function ask(t: Target, prompt: string, log: (m: string) => void, h
 
 // ------------------------------------------------------------------ HTTP
 
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+export const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 /** The user's key, so that a server's error text never shows it. */
 let secret = "";
+export const hide = (key: string): void => { secret = key; };
 const short = (s: string) => (secret ? s.split(secret).join("[key]") : s).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 /** Once a server has answered, a refused connection is a hiccup, not a wrong address. */
 let reached = false;
@@ -106,7 +107,7 @@ interface Reader {
   readonly whole: () => boolean;
 }
 /** Sends one request and hands every server-sent event to the reader. Resolves when the stream ends. */
-function stream(t: HttpTarget, path: string, headers: Record<string, string>, body: unknown, reader: Reader): Promise<void> {
+export function stream(t: HttpTarget, path: string, headers: Record<string, string>, body: unknown, reader: Reader): Promise<void> {
   return new Promise((ok, no) => {
     const url = new URL(t.baseUrl + path), text = JSON.stringify(body), plain = url.protocol === "http:";
     // Newer Node versions take a proxy from the usual variables; older ones ignore the option.
@@ -177,13 +178,13 @@ function refused(status: number, body: string, headers: IncomingMessage["headers
   return new NoReply(`${what}${status === 400 ? ". The service rejects an option or the prompt: check --model, --effort and --max-tokens" : ""}`);
 }
 /** An error inside a stream that began well. */
-function streamError(e: any): Error {
+export function streamError(e: any): Error {
   const code = String(e?.code ?? e?.type ?? ""), message = `${code || "error"}: ${short(String(e?.message ?? "no reason given"))}`;
   return /insufficient_quota|spend_limit/.test(code) ? new FatalError(message) : new Transient(message);
 }
 
 /** The Gemini and LM Studio pages name only the older field for the output limit; the others prefer the newer one. */
-const limitField = (base: string) => (/(^|\.)googleapis\.com$/.test(new URL(base).hostname) || new URL(base).port === "1234" ? "max_tokens" : "max_completion_tokens");
+export const limitField = (base: string) => (/(^|\.)googleapis\.com$/.test(new URL(base).hostname) || new URL(base).port === "1234" ? "max_tokens" : "max_completion_tokens");
 
 async function askHttp(t: HttpTarget, prompt: string, heard: Heard): Promise<Reply> {
   const add = (s: string) => { text += s; heard.chars += s.length; };
@@ -258,7 +259,7 @@ async function askHttp(t: HttpTarget, prompt: string, heard: Heard): Promise<Rep
 const CLAUDE_MAX = 128_000;
 /** The most output tokens the model allows, as the provider lists it. */
 const limits = new Map<string, Promise<number>>();
-function anthropicLimit(t: HttpTarget): Promise<number> {
+export function anthropicLimit(t: HttpTarget): Promise<number> {
   const id = `${t.baseUrl} ${t.model}`;
   if (!limits.has(id)) {
     limits.set(id, fetch(`${t.baseUrl}/models/${encodeURIComponent(t.model)}`, { headers: { "anthropic-version": "2023-06-01", ...(t.key ? { "x-api-key": t.key } : {}) }, redirect: "error" })
