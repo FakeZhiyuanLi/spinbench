@@ -11,6 +11,8 @@ export interface RunnerPuzzle {
   readonly hold: BenchPuzzle["hold"];
   readonly queue: BenchPuzzle["queue"];
   readonly prompt: string;
+  /** Version 1.1 only: every legal move (src/types.ts BenchPuzzle). */
+  readonly moves?: "all";
 }
 export interface ReplyScore {
   readonly attack: number;

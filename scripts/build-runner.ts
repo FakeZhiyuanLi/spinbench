@@ -5,12 +5,13 @@
  *   bun run scripts/build-runner.ts [OUT]          # default tmp/runner/spinbench.mjs
  *
  * The site build calls buildRunner with the same puzzles that it offers for download, so the file and the site
- * always agree. The public repository has the same data files, so it builds the same runner.
+ * always agree. The public repository has the same data files, so it builds the same runner. Version 1.1 is in the
+ * folder itself and version 1 in v1/ beside it.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { shortId } from "../src/short-id";
-import type { RunnerData } from "../src/runner/main";
+import type { RunnerData, RunnerSet } from "../src/runner/main";
 import type { RunnerPuzzle } from "../src/runner/score";
 
 const ROOT = join(import.meta.dir, "..");
@@ -19,9 +20,15 @@ export const PUBLIC_DATA = [join(ROOT, "site/data"), join(ROOT, "data")].find((d
 const OWN_LICENCE = ["public/overlay/LICENSE", "LICENSE"].find((f) => existsSync(join(ROOT, f)))!;
 
 /** One of each length in turn, so the first N puzzles are a fair sample; a middle one and a long one come first. */
-const TURN = [[6, 6], [12, 14], [8, 8], [4, 4], [9, 11], [7, 7], [16, 18], [5, 5]] as const;
-export function runnerOrder<T extends { readonly pieces: number }>(puzzles: readonly T[]): T[] {
-  const groups = TURN.map(([lo, hi]) => puzzles.filter((p) => p.pieces >= lo && p.pieces <= hi));
+const TURN: Record<Version, readonly (readonly [number, number])[]> = {
+  "1": [[6, 6], [12, 14], [8, 8], [4, 4], [9, 11], [7, 7], [16, 18], [5, 5]],
+  "1.1": [[12, 12], [16, 16], [14, 14], [18, 18], [10, 10]],
+};
+/** Of the two parts that a total and an estimate are made of, the first has the puzzles up to this many pieces. */
+const SHORT: Record<Version, number> = { "1": 8, "1.1": 14 };
+type Version = RunnerSet["id"];
+export function runnerOrder<T extends { readonly pieces: number }>(puzzles: readonly T[], version: Version): T[] {
+  const groups = TURN[version].map(([lo, hi]) => puzzles.filter((p) => p.pieces >= lo && p.pieces <= hi));
   const out = Array.from({ length: Math.max(...groups.map((g) => g.length)) }, (_, i) => groups.flatMap((g) => g[i] ?? [])).flat();
   if (out.length !== puzzles.length) throw new Error("runner: a puzzle of an unknown length");
   return out;
@@ -29,15 +36,16 @@ export function runnerOrder<T extends { readonly pieces: number }>(puzzles: read
 
 const licence = (file: string): string => readFileSync(join(ROOT, file), "utf8").trim().split("\n").map((l) => ` * ${l}`.trimEnd()).join("\n");
 
-export async function buildRunner(d: Omit<RunnerData, "head">): Promise<string> {
-  // Every prompt starts with the same rules: kept once.
-  const texts = d.puzzles.map((p) => p.prompt);
-  let n = 0;
-  while (n < texts[0]!.length && texts.every((t) => t[n] === texts[0]![n])) n++;
-  const data: RunnerData = {
-    ...d, head: texts[0]!.slice(0, n),
-    puzzles: runnerOrder(d.puzzles).map(({ id, pieces, board, hold, queue, prompt }: RunnerPuzzle) => ({ id, pieces, board, hold, queue, prompt: prompt.slice(n) })),
-  };
+export type RunnerInput = Omit<RunnerData, "sets"> & { readonly sets: readonly Omit<RunnerSet, "head">[] };
+export async function buildRunner(d: RunnerInput): Promise<string> {
+  const sets = d.sets.map((set): RunnerSet => {
+    // Every prompt starts with the same rules: kept once.
+    const texts = set.puzzles.map((p) => p.prompt);
+    let n = 0;
+    while (n < texts[0]!.length && texts.every((t) => t[n] === texts[0]![n])) n++;
+    return { ...set, head: texts[0]!.slice(0, n), puzzles: runnerOrder(set.puzzles, set.id).map(({ id, pieces, board, hold, queue, prompt, moves }) => ({ id, pieces, board, hold, queue, prompt: prompt.slice(n), ...(moves ? { moves } : {}) })) };
+  });
+  const data: RunnerData = { ...d, sets };
   const built = await Bun.build({ entrypoints: [join(ROOT, "src/runner/main.ts")], target: "node", format: "esm", define: { SPINBENCH_DATA: JSON.stringify(data) } });
   if (!built.success) throw new Error(`runner: ${built.logs.join("\n")}`);
   // The bundler names each source file in a comment; those paths mean nothing to a reader, and with linked packages
@@ -51,7 +59,7 @@ export async function buildRunner(d: Omit<RunnerData, "head">): Promise<string> 
  * It sends each prompt to the model you name, and nowhere else. Practice runs send nothing to
  * SpinBench; only "enter", "update", "entry" and "withdraw" talk to ${d.site}.
  *
- * SpinBench's own code, and the ${d.puzzles.length} puzzles in this file (MIT):
+ * SpinBench's own code, and the ${d.sets.reduce((n, s) => n + s.puzzles.length, 0)} puzzles in this file (MIT):
 ${licence(OWN_LICENCE)}
  *
  * The Tetris engine in it, @haelp/teto 4.2.7 (MIT):
@@ -65,17 +73,22 @@ ${licence("src/engine/LICENSE")}
 }
 
 /** The runner's data from the site's own files, as the site build makes them. */
-export function runnerDataFrom(dir: string): Omit<RunnerData, "head"> {
-  const puzzles = readFileSync(join(dir, "public.jsonl"), "utf8").trim().split("\n").map((l): RunnerPuzzle => {
-    const r = JSON.parse(l);
-    return { id: shortId(r.id), pieces: r.pieces, board: r.board, hold: r.hold, queue: r.queue, prompt: r.prompt };
+export function runnerDataFrom(dir: string): RunnerInput {
+  const parts = (["1.1", "1"] as const).map((id) => {
+    const at = id === "1" ? join(dir, "v1") : dir;
+    const puzzles = readFileSync(join(at, "public.jsonl"), "utf8").trim().split("\n").map((l): RunnerPuzzle => {
+      const r = JSON.parse(l);
+      return { id: shortId(r.id), pieces: r.pieces, board: r.board, hold: r.hold, queue: r.queue, prompt: r.prompt, ...(r.moves ? { moves: r.moves } : {}) };
+    });
+    const s = JSON.parse(readFileSync(join(at, "summary.json"), "utf8"));
+    if (s.version !== id) throw new Error(`runner: ${at} holds version ${s.version}, not ${id}`);
+    const leaderboard = [...s.leaderboard, ...(s.atMedium ?? []), ...(s.more ?? []), ...(s.greedy ? [{ name: "Greedy play (a simple bot)", ...s.greedy }] : [])].map((r: any) => {
+      if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
+      return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
+    });
+    return { s, set: { id, set: s.set as string, short: SHORT[id], puzzles, leaderboard } };
   });
-  const s = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-  const rows = [...s.leaderboard, ...s.atMedium, ...(s.more ?? []), { name: "Greedy play (a simple bot)", ...s.greedy }].map((r: any) => {
-    if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
-    return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
-  });
-  return { version: s.built, set: s.set, site: `https://${s.site}`, puzzles, leaderboard: rows };
+  return { version: parts[0]!.s.built, site: `https://${parts[0]!.s.site}`, sets: parts.map((p) => p.set) };
 }
 
 if (import.meta.main) {

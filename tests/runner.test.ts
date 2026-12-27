@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { buildRunner, PUBLIC_DATA, runnerDataFrom } from "../scripts/build-runner";
 import { scoreReply } from "../src/runner/score";
 
-const data = runnerDataFrom(PUBLIC_DATA);
+const both = runnerDataFrom(PUBLIC_DATA);
+const [eleven, data] = [both.sets[0]!, both.sets[1]!];
 const dir = mkdtempSync(join(tmpdir(), "spinbench-test-"));
 const file = join(dir, "spinbench.mjs");
-beforeAll(async () => writeFileSync(file, await buildRunner(data)));
+beforeAll(async () => writeFileSync(file, await buildRunner(both)));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const cli = (...args: string[]) => {
   const r = Bun.spawnSync(["node", file, ...args], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH!, HOME: dir } });
@@ -25,9 +26,20 @@ const LINE = [
 const reply = (placements: unknown) => `My plan:\n\n\`\`\`json\n${JSON.stringify({ placements })}\n\`\`\``;
 const puzzle = data.puzzles.find((p) => p.id === "T1-008")!;
 
-test("holds 200 puzzles, each with its own prompt", () => {
-  expect(new Set(data.puzzles.map((p) => p.id)).size).toBe(200);
-  expect(new Set(data.puzzles.map((p) => p.prompt)).size).toBe(200);
+test("holds 200 puzzles for each version, each with its own prompt", () => {
+  for (const set of [eleven, data]) {
+    expect(new Set(set.puzzles.map((p) => p.id)).size).toBe(200);
+    expect(new Set(set.puzzles.map((p) => p.prompt)).size).toBe(200);
+  }
+  expect(eleven.puzzles.every((p) => p.moves === "all" && p.prompt.includes("rules v1.1"))).toBe(true);
+});
+
+test("in version 1.1 a piece stops on its way down and slides under a roof", () => {
+  const board = ["GGG..GGGGG", "GGG..GGGGG", "GGG..GGGGG", "..........", "..........", "GGG..GGGGG"];
+  const p = { ...eleven.puzzles[0]!, board, queue: ["O", "I"] as const, pieces: 2 };
+  const line = reply([{ piece: "O", cells: [[1, 3], [2, 3], [1, 4], [2, 4]] }]);
+  expect(scoreReply(p, line).placed).toBe(1);
+  expect(scoreReply({ ...p, moves: undefined }, line).placed).toBe(0);
 });
 
 test("counts the attack of a legal line, and only the legal start of an illegal one", () => {
@@ -39,13 +51,14 @@ test("counts the attack of a legal line, and only the legal start of an illegal 
 });
 
 test("the built file gives the prompts and scores a file of answers", () => {
-  const prompts = cli("prompts").out.trim().split("\n").map((l) => JSON.parse(l));
+  expect(cli("prompts").out.trim().split("\n").every((l) => JSON.parse(l).id.startsWith("v11-"))).toBe(true);
+  const prompts = cli("prompts", "--set", "1").out.trim().split("\n").map((l) => JSON.parse(l));
   expect(prompts).toHaveLength(200);
   expect(prompts.find((p) => p.id === puzzle.id).prompt).toBe(puzzle.prompt);
   writeFileSync(join(dir, "answers.jsonl"), JSON.stringify({ id: puzzle.id, text: reply(LINE), tokensOut: 900 }) + "\n");
   const s = cli("score", "answers.jsonl");
   expect(s.code).toBe(0);
-  expect(s.out).toContain("Attack sent so far: 4 on 1 of the 200 puzzles");
+  expect(s.out).toContain("Attack sent so far: 4 on 1 of the 200 puzzles of SpinBench 1.");
 });
 
 test("runs a model once per puzzle and keeps its replies", () => {

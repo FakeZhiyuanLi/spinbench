@@ -18,6 +18,11 @@ export interface BenchPuzzle {
   readonly hold: Mino | null;
   /** queue.length + (hold ? 1 : 0). */
   readonly pieces: number;
+  /**
+   * "all": every position that a player can reach counts, as in version 1.1. A piece may stop on its way down and slide, and it starts
+   * above the field. Without it a soft drop falls to rest and a piece starts inside the field, as in version 1.
+   */
+  readonly moves?: "all";
 }
 
 export type { ClearName, Mino, RowCode };

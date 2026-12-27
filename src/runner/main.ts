@@ -14,10 +14,18 @@ import { shortId } from "../short-id";
 import { MAX_TEXT, scoreReply, type RunnerPuzzle } from "./score";
 
 export interface RunnerData {
+  /** The day this file was built. */
   readonly version: string;
+  readonly site: string;
+  /** The versions of the benchmark, the default first. */
+  readonly sets: readonly RunnerSet[];
+}
+export interface RunnerSet {
+  readonly id: "1.1" | "1";
   /** Which puzzles these are. An older set had others. */
   readonly set: string;
-  readonly site: string;
+  /** The puzzles of up to this many pieces are the short ones, which take fewer tokens. */
+  readonly short: number;
   /** What every prompt starts with; a puzzle's own `prompt` is the rest. */
   readonly head: string;
   readonly puzzles: readonly RunnerPuzzle[];
@@ -27,9 +35,20 @@ export interface RunnerData {
 declare const SPINBENCH_DATA: RunnerData;
 const DATA = SPINBENCH_DATA;
 const SITE = (process.env.SPINBENCH_URL || DATA.site).replace(/\/$/, "");
-const PUZZLES: RunnerPuzzle[] = DATA.puzzles.map((p) => ({ ...p, prompt: DATA.head + p.prompt }));
-/** The puzzles of up to 8 pieces, and the longer ones, which take more tokens. */
-const FEW = PUZZLES.filter((p) => p.pieces <= 8).length, MANY = PUZZLES.length - FEW;
+/** The version in use, its puzzles, and how many of them are short and long. A folder or a file of answers brings its own version. */
+let SET: RunnerSet = DATA.sets[0]!, PUZZLES: RunnerPuzzle[] = [], FEW = 0, MANY = 0;
+function use(set: RunnerSet): void {
+  SET = set;
+  PUZZLES = set.puzzles.map((p) => ({ ...p, prompt: set.head + p.prompt }));
+  FEW = PUZZLES.filter((p) => p.pieces <= set.short).length;
+  MANY = PUZZLES.length - FEW;
+}
+use(SET);
+/** The version that --set names, or none. */
+const asked = (opt: Map<string, string>): RunnerSet | undefined => {
+  const v = opt.get("set");
+  return v === undefined ? undefined : DATA.sets.find((s) => s.id === v) ?? (() => { throw new Stop(`--set is ${DATA.sets.map((s) => s.id).join(" or ")}: the version of the benchmark`); })();
+};
 /** The most the server takes in one file. */
 const MAX_BODY = 6 * 1024 * 1024;
 const JOBS = 4;
@@ -37,7 +56,7 @@ const JOBS = 4;
 const HELP = `SpinBench runner ${DATA.version}: can a language model plan a Tetris attack?
 Instructions for people and agents: ${DATA.site}/agent.txt
 
-1. The ${PUZZLES.length} puzzles, scored on this computer. Nothing is sent to SpinBench.
+1. The ${PUZZLES.length} puzzles of SpinBench ${SET.id}, scored on this computer. Nothing is sent to SpinBench.
 
    node spinbench.mjs run --api openai --model MODEL            OPENAI_API_KEY
    node spinbench.mjs run --api anthropic --model MODEL         ANTHROPIC_API_KEY
@@ -46,6 +65,8 @@ Instructions for people and agents: ${DATA.site}/agent.txt
    node spinbench.mjs run --api claude-code --model MODEL       your Claude Code login, tools off
    node spinbench.mjs run --cmd "COMMAND" --model NAME          prompt on stdin, reply on stdout
 
+   --set 1          version 1 of the benchmark. Without it, version ${DATA.sets[0]!.id}. A folder keeps its version, so
+                    the other commands need it only for "prompts"
    --limit N        stop at N puzzles in all; a later run continues from there
    --effort LEVEL   reasoning effort, passed on as it is (default: the provider's)
    --max-tokens N   the most a reply may write, thinking included (default: the provider's;
@@ -96,7 +117,7 @@ const note = (s: string) => process.stderr.write(`${s}\n`);
 // ------------------------------------------------------------------ arguments
 
 const FLAGS = new Set(["final", "incomplete", "yes", "help", "open", "no-llm", "llm"]);
-const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "name", "method", "github", "social", "website", "email"]);
+const OPTIONS = new Set(["api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "set", "name", "method", "github", "social", "website", "email"]);
 function parseArgs(argv: string[]): { words: string[]; opt: Map<string, string> } {
   const words: string[] = [], opt = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
@@ -147,9 +168,16 @@ function readLines(file: string, own = false): AnswerLine[] {
   });
   return [...out.values()];
 }
-/** Answers to other puzzles must not be scored or continued here. A folder of the old private puzzles has no set. */
-function checkSet(dir: string, s: Settings | null): void {
-  if (s?.set !== DATA.set) throw new Stop(`${dir} holds answers to older puzzles: the puzzles changed after that run. Start a new run in a new folder (--out NEW)`);
+/** Takes the version that a folder was made with. Answers to other puzzles must not be scored or continued. A folder of the old private puzzles has no set. */
+function useSetOf(dir: string, s: Settings | null): void {
+  const own = DATA.sets.find((x) => x.set === s?.set);
+  if (own) use(own); else throw new Stop(`${dir} holds answers to older puzzles: the puzzles changed after that run. Start a new run in a new folder (--out NEW)`);
+}
+/** Takes the version whose puzzles a file of answers names. */
+function useSetFor(ids: readonly string[]): void {
+  // Ids of version 1, also those that its set no longer has.
+  const own = DATA.sets.find((s) => s.puzzles.some((p) => p.id === ids[0])) ?? (/^(?:T\d|OPEN|LONG|gen|long)/.test(ids[0] ?? "") ? DATA.sets.find((s) => s.id === "1") : undefined);
+  if (own) use(own);
 }
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60) || "model";
 const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, "utf8")) as T;
@@ -228,23 +256,29 @@ async function run(opt: Map<string, string>): Promise<void> {
   const effort = t.api === "cmd" ? undefined : t.effort;
   const model = opt.get("model");
   if (!model) throw new Stop("--model is missing: with --cmd it is only the name for the results");
-  const dir = resolve(opt.get("out") ?? `spinbench-${slug([model, effort].filter(Boolean).join("-"))}`);
+  const want = asked(opt);
+  if (want) use(want);
+  // Version 1 keeps the folder names it had when it was the only one, so that an old run is found again.
+  const dir = resolve(opt.get("out") ?? `spinbench-${SET.id === "1" ? "" : `${SET.id}-`}${slug([model, effort].filter(Boolean).join("-"))}`);
   const jobsAsked = whole(opt, "jobs", 64) ?? JOBS, limit = whole(opt, "limit", 1000) ?? Infinity;
   try {
     mkdirSync(dir, { recursive: true });
     lock(dir);
   } catch (e) { throw e instanceof Stop ? e : new Stop(`cannot write to ${dir}: ${(e as Error).message}`); }
 
-  const settings: Settings = {
-    runner: DATA.version, set: DATA.set, model, api: t.api, ...(t.api === "cmd" ? { cmdSha: createHash("sha256").update(t.cmd).digest("hex").slice(0, 16) } : { ...(t.api === "claude-code" ? {} : { baseUrl: t.baseUrl }), effort: t.effort ?? "default", ...(t.maxTokens ? { maxTokens: t.maxTokens } : {}) }),
-    started: new Date().toISOString(),
-  };
   const setFile = join(dir, "run.json"), ansFile = join(dir, "answers.jsonl");
   const answers = new Map(readLines(ansFile, true).map((a) => [a.id, a]));
-  if (existsSync(setFile)) {
-    const was = readJson<Settings>(setFile);
+  const was = existsSync(setFile) ? readJson<Settings>(setFile) : null;
+  if (was && answers.size) {
+    useSetOf(dir, was);
+    if (want && SET !== want) throw new Stop(`${dir} holds a run on version ${SET.id}. For version ${want.id} use another folder (--out NEW)`);
+  }
+  const settings: Settings = {
+    runner: DATA.version, set: SET.set, model, api: t.api, ...(t.api === "cmd" ? { cmdSha: createHash("sha256").update(t.cmd).digest("hex").slice(0, 16) } : { ...(t.api === "claude-code" ? {} : { baseUrl: t.baseUrl }), effort: t.effort ?? "default", ...(t.maxTokens ? { maxTokens: t.maxTokens } : {}) }),
+    started: new Date().toISOString(),
+  };
+  if (was) {
     const same = (s: Settings) => JSON.stringify([s.model, s.api, s.cmdSha ?? s.baseUrl, s.effort ?? null, s.maxTokens ?? null]);
-    if (answers.size) checkSet(dir, was);
     if (answers.size && same(was) !== same(settings)) throw new Stop(`${dir} holds answers made with other settings (see run.json). One run is one model with one setting: use the same ones, or another --out`);
     if (!answers.size) writeWhole(setFile, JSON.stringify(settings, null, 1) + "\n");
   } else {
@@ -272,7 +306,7 @@ async function run(opt: Map<string, string>): Promise<void> {
       if (!r.text.trim()) throw new Stop(`the test question got an empty reply (stop reason: ${r.stop ?? "none"}). Nothing was used up`);
       note("  the model answers");
     }
-    note(`${todo.length} prompt${todo.length === 1 ? "" : "s"}, ${jobs} at a time${answers.size ? `, ${answers.size} already answered` : ""}. Results go to ${dir}`);
+    note(`SpinBench ${SET.id}: ${todo.length} prompt${todo.length === 1 ? "" : "s"}, ${jobs} at a time${answers.size ? `, ${answers.size} already answered` : ""}. Results go to ${dir}`);
     note("Safe to stop: the same command continues.");
   }
   // Half a line from a killed run would run into the next one.
@@ -351,19 +385,20 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   const name = s?.model ?? "Your model";
   const attack = sum(rows.map((r) => r.attack)), full = rows.length === PUZZLES.length;
   if (full) {
-    say(`Attack sent on the ${PUZZLES.length} puzzles, ${s ? "one reply each, " : ""}and the output tokens it took. SpinBench's own runs used no tools:`);
+    const ours = SET.leaderboard.length > 0;
+    say(`Attack sent on the ${PUZZLES.length} puzzles of SpinBench ${SET.id}, ${s ? "one reply each, " : ""}and the output tokens it took.${ours ? " SpinBench's own runs used no tools:" : ""}`);
     // A total with replies left out would look cheaper than it was.
     const counts = rows.map((r) => tokensOf(answers.get(r.id)!)), tokens = counts.includes(null) ? undefined : sum(counts as number[]);
-    const table = [...DATA.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
+    const table = [...SET.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
     for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${(r.tokens ? big(r.tokens) : "-").padStart(5)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
-    say(s ? "  One try per puzzle, so small gaps mean little." : "  SpinBench's own runs had one try per puzzle, so small gaps mean little.");
-  } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles. Not comparable until all are answered.`);
+    if (ours) say(s ? "  One try per puzzle, so small gaps mean little." : "  SpinBench's own runs had one try per puzzle, so small gaps mean little.");
+  } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles of SpinBench ${SET.id}. Not comparable until all are answered.`);
   say(`Legal to the end: ${rows.filter((r) => !r.problem).length} of ${rows.length}.`);
 
   const cut = rows.filter((r) => r.cut).length;
   if (cut && cut * 2 >= rows.length) {
     // Long puzzles need the most room: when only they were cut off, the rest can still go well.
-    const short = rows.some((r) => r.cut && r.pieces <= 8), most = !full && cut * 2 > rows.length && short;
+    const short = rows.some((r) => r.cut && r.pieces <= SET.short), most = !full && cut * 2 > rows.length && short;
     say(`${cut} of ${rows.length} replies used all their room without an answer.${most ? " The rest would probably go the same way." : short ? "" : cut === 1 ? " That was a long puzzle, which needs the most." : " Those were long puzzles, which need the most."} What can help, each in a new folder (--out NEW):`);
     // Without --max-tokens these two gave the model all the room it has.
     if (limit || (s?.api !== "claude-code" && s?.api !== "anthropic")) say("  more room: a larger --max-tokens if the model allows it, and on a local server a larger context. Many local servers cut replies at a small default");
@@ -387,7 +422,7 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
     /** The total over n shorter and m longer puzzles, at the average of the answers so far. */
     const est = (rs: readonly Row[], n: number, m: number, f: (a: AnswerLine) => number) => {
       const mean = (xs: readonly Row[]) => (xs.length ? sum(xs.map((x) => f(x.a))) / xs.length : null);
-      const few = mean(rs.filter((x) => x.k <= 8)), many = mean(rs.filter((x) => x.k > 8));
+      const few = mean(rs.filter((x) => x.k <= SET.short)), many = mean(rs.filter((x) => x.k > SET.short));
       return n * (few ?? many!) + m * (many ?? few!);
     };
     const out = (a: AnswerLine) => a.tokensOut!, inn = (a: AnswerLine) => a.tokensIn ?? 0, secs = (a: AnswerLine) => a.seconds ?? 0;
@@ -402,7 +437,7 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   }
   if (where) {
     const file = join(where, "results.json");
-    writeWhole(file, JSON.stringify({ model: name, settings: s, attack: full ? attack : null, puzzles: rows.map(({ cut: _, ...r }) => r) }, null, 1) + "\n");
+    writeWhole(file, JSON.stringify({ model: name, version: SET.id, settings: s, attack: full ? attack : null, puzzles: rows.map(({ cut: _, ...r }) => r) }, null, 1) + "\n");
     say(`Results: ${file}`);
   }
 }
@@ -412,11 +447,12 @@ function score(what: string): void {
   if (!isDir && !existsSync(what)) throw new Stop(`${what} does not exist`);
   if (!isDir && statSync(what).isDirectory()) throw new Stop(`no answers in ${what} yet: use the "run" command first`);
   const set = isDir && existsSync(join(what, "run.json")) ? readJson<Settings>(join(what, "run.json")) : null;
-  if (isDir) checkSet(what, set);
+  if (isDir) useSetOf(what, set);
   const answers = new Map(readLines(isDir ? join(what, "answers.jsonl") : what, isDir).map((a) => [a.id, a]));
+  if (!isDir) useSetFor([...answers.keys()]);
   const known = new Set(PUZZLES.map((p) => p.id));
   const odd = [...answers.keys()].filter((id) => !known.has(id));
-  if (odd.length) throw new Stop(`not puzzle ids: ${odd.slice(0, 5).join(", ")}${odd.length > 5 ? " ..." : ""}. The puzzles changed on 26 December 2026: for the ones in use, see "node spinbench.mjs prompts"`);
+  if (odd.length) throw new Stop(`not puzzle ids of version ${SET.id}: ${odd.slice(0, 5).join(", ")}${odd.length > 5 ? " ..." : ""}. ${SET.id === "1" ? "The puzzles changed on 26 December 2026" : "One file is for one version"}: for the ones in use, see "node spinbench.mjs prompts${SET.id === "1" ? " --set 1" : ""}"`);
   report(isDir ? resolve(what) : null, answers, set);
 }
 
@@ -437,7 +473,7 @@ async function api(path: string, o: { key?: string; method?: string; body?: stri
   return v;
 }
 
-interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number }
+interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number; readonly version?: string }
 /** Where the keys of an entry are kept: in the run's folder, or beside the answers file. One line for each time it was entered, the key and what was sent. */
 const entryKey = (what: string): string => (existsSync(join(what, "answers.jsonl")) ? join(what, "entry-key.txt") : `${what}.key`);
 const savedKey = (what: string): { key: string; sent: string } | null => {
@@ -482,15 +518,17 @@ const sayCounts = (c: { answered: number; missing: number; listless: number }): 
   say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
   if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
 };
-const sayRow = (e: Row) => say(`#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.attack} attack, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
+const sayRow = (e: Row) => say(`${e.version ? `SpinBench ${e.version}, ` : ""}#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.attack} attack, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
 
 /** Checks the answers, or enters them. */
 async function enter(what: string, opt: Map<string, string>): Promise<void> {
   const isDir = existsSync(join(what, "answers.jsonl")), file = isDir ? join(what, "answers.jsonl") : what;
   if (!existsSync(file) || statSync(file).isDirectory()) throw new Stop(`${what} has no answers: give the folder of a run, or a file of answers`);
   const ran = isDir && existsSync(join(what, "run.json")) ? readJson<Settings>(join(what, "run.json")) : null;
-  if (ran) checkSet(what, ran);
-  const answers = readLines(file, !!ran), have = new Set(answers.map((a) => a.id));
+  if (ran) useSetOf(what, ran);
+  const answers = readLines(file, !!ran);
+  if (!ran) useSetFor(answers.map((a) => a.id));
+  const have = new Set(answers.map((a) => a.id));
   // "opus" does not say which model ran; the answers do.
   const ids = new Set(answers.map((a) => a.model).filter(Boolean));
   const model = opt.get("model") ?? (!ran ? "" : ran.api === "claude-code" && !/\d/.test(ran.model) ? (ids.size === 1 ? [...ids][0]! : "") : ran.model);
@@ -507,8 +545,8 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
   const body = fits(JSON.stringify({ model, method, name, llm, credit, answers: asFile(answers) }));
   const keyFile = entryKey(what), sent = createHash("sha256").update(body).digest("hex").slice(0, 16), was = savedKey(what), same = was?.sent === sent;
   if (was && !same && (await known(was.key))) throw new Stop(`${what} is on the leaderboard already. To change it: node spinbench.mjs update ${quote(what)} --final, with what should change`);
-  sayCounts((await api("answers?public=1&check=1", { body, json: true })) as Parameters<typeof sayCounts>[0]);
-  say(`Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")} | the moves of the answers`);
+  sayCounts((await api(`answers?public=1&check=1&v=${SET.id}`, { body, json: true })) as Parameters<typeof sayCounts>[0]);
+  say(`Version ${SET.id} of SpinBench. Shown to everyone: ${model}${llm ? "" : "* (no language model)"} | ${method} | by ${name}${Object.entries(credit).map(([k, v]) => ` | ${k} ${v}`).join("")} | the moves of the answers`);
   const open = PUZZLES.filter((p) => !have.has(p.id)).length;
   if (!opt.has("final")) { say(`Nothing is entered yet. To enter: the same command with --final${open ? " --incomplete" : ""}`); return; }
   if (open && !opt.has("incomplete")) throw new Stop(`${open === 1 ? "1 puzzle has" : `${open} puzzles have`} no answer yet and would score 0. To enter without, add --incomplete. Nothing was entered`);
@@ -516,13 +554,13 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
   const key = same ? was!.key : `sbe_${randomBytes(24).toString("base64url")}`;
   if (!same) try { writeWhole(keyFile, `${key} ${sent}\n`, 0o600); } catch (e) { throw new Stop(`cannot write ${keyFile}: ${(e as Error).message}`); }
   let got: { entry: Row };
-  try { got = (await api("answers?public=1", { key, body, json: true })) as typeof got; } catch (e) {
+  try { got = (await api(`answers?public=1&v=${SET.id}`, { key, body, json: true })) as typeof got; } catch (e) {
     if (e instanceof Lost) throw new Stop(`${e.message}. The entry may have arrived: the same command again will not enter it twice`);
     if (!same) rmSync(keyFile, { force: true });
     throw e;
   }
   sayRow(got.entry);
-  say(`Listed at ${DATA.site}/#public. The key that can change or remove it is in ${keyFile}.`);
+  say(`Listed at ${DATA.site}/${SET.id === "1" ? "v1/" : ""}#public. The key that can change or remove it is in ${keyFile}.`);
 }
 
 /** Changes the entry of a folder or file: its answers as they are now, and what the options say. */
@@ -537,8 +575,10 @@ async function update(what: string, opt: Map<string, string>): Promise<void> {
   // Without the file only the words change.
   if (existsSync(file)) {
     const ran = isDir && existsSync(join(what, "run.json"));
-    if (ran) checkSet(what, readJson<Settings>(join(what, "run.json")));
-    const answers = readLines(file, ran), have = new Set(answers.map((a) => a.id));
+    if (ran) useSetOf(what, readJson<Settings>(join(what, "run.json")));
+    const answers = readLines(file, ran);
+    if (!ran) useSetFor(answers.map((a) => a.id));
+    const have = new Set(answers.map((a) => a.id));
     tooLong(answers);
     open = PUZZLES.filter((p) => !have.has(p.id)).length;
     change.answers = asFile(answers);
@@ -570,10 +610,11 @@ export async function main(argv: string[]): Promise<void> {
   const one = (what: string) => { if (words.length !== 1) throw new Stop(`usage: node spinbench.mjs ${cmd} ${what}`); return words[0]!; };
   const none = () => { if (words.length) throw new Stop(`"${words[0]}" is not expected here; see --help`); };
   switch (cmd) {
-    case "run": none(); only("api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out"); return run(opt);
+    case "run": none(); only("api", "model", "cmd", "base-url", "key-env", "effort", "max-tokens", "jobs", "timeout", "limit", "out", "set"); return run(opt);
     case "score": only(); return score(one("DIR or FILE"));
     case "prompts": {
-      none(); only("open");
+      none(); only("open", "set");
+      use(asked(opt) ?? SET);
       for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), prompt: p.prompt }));
       return;
     }

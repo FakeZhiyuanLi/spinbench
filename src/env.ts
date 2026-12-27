@@ -10,7 +10,7 @@
  */
 import type { Engine, LockRes } from "@haelp/teto/engine";
 import {
-  createPuzzleEngine, decodeBoard, DEFAULT_HANDLING, encodeBoard, ENGINE_ROWS, nameClear,
+  createPuzzleEngine, decodeBoard, DEFAULT_HANDLING, createPuzzleEngine11, RoutePlanner11, SDF_ONE_ROW, encodeBoard, ENGINE_ROWS, nameClear,
   readBoard, RoutePlanner, ticksForRoute, toLetter,
   type ClearName, type Handling, type Mino, type PieceLedger, type RowCode, type TargetCells,
 } from "./engine";
@@ -107,10 +107,16 @@ export class Session {
   private b2bChain = 0; // difficult clears in a row
   private comboChain = 0; // clearing placements in a row
 
-  constructor(readonly puzzle: BenchPuzzle, readonly handling: Handling = DEFAULT_HANDLING) {
-    const made = createPuzzleEngine(
+  /** Whether every reachable position counts (BenchPuzzle.moves). */
+  private readonly all: boolean;
+  readonly handling: Handling;
+
+  constructor(readonly puzzle: BenchPuzzle, handling: Handling = DEFAULT_HANDLING) {
+    this.all = puzzle.moves === "all";
+    this.handling = this.all ? { ...handling, sdf: SDF_ONE_ROW } : handling;
+    const made = (this.all ? createPuzzleEngine11 : createPuzzleEngine)(
       { board: decodeBoard(puzzle.board, ENGINE_ROWS), queue: puzzle.queue, hold: puzzle.hold },
-      handling,
+      this.handling,
     );
     this.engine = made.engine;
     this.ledger = made.ledger;
@@ -233,7 +239,7 @@ export class Session {
         const piece = toLetter(this.engine.falling.symbol);
         if (piece === null || piece === "G" || !this.ledger.owes(piece)) continue;
         if (viaHold && out.some((m) => m.piece === piece)) continue;
-        const planner = new RoutePlanner(this.engine);
+        const planner = new (this.all ? RoutePlanner11 : RoutePlanner)(this.engine);
         for (const cells of planner.restingPlacements()) {
           const key = `${piece}:${cellsKey(cells as Cell[])}`;
           if (seen.has(key)) continue;
@@ -285,7 +291,7 @@ export class Session {
       this.engine.fromSnapshot(before);
       fail(this.ledger.owes(piece) ? "wrong-piece" : "over-budget", `${piece} is not playable now`);
     }
-    const planner = new RoutePlanner(this.engine);
+    const planner = new (this.all ? RoutePlanner11 : RoutePlanner)(this.engine);
     const committed = planner.placementAt(cells as TargetCells);
     if (!committed) {
       this.engine.fromSnapshot(before);
