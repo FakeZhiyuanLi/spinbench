@@ -43,7 +43,7 @@ export async function buildRunner(d: RunnerInput): Promise<string> {
     const texts = set.puzzles.map((p) => p.prompt);
     let n = 0;
     while (n < texts[0]!.length && texts.every((t) => t[n] === texts[0]![n])) n++;
-    return { ...set, head: texts[0]!.slice(0, n), puzzles: runnerOrder(set.puzzles, set.id).map(({ id, pieces, board, hold, queue, prompt, moves }) => ({ id, pieces, board, hold, queue, prompt: prompt.slice(n), ...(moves ? { moves } : {}) })) };
+    return { ...set, head: texts[0]!.slice(0, n), puzzles: runnerOrder(set.puzzles, set.id).map(({ id, pieces, board, hold, queue, prompt, moves, split }) => ({ id, pieces, board, hold, queue, prompt: prompt.slice(n), ...(moves ? { moves } : {}), ...(split ? { split } : {}) })) };
   });
   const data: RunnerData = { ...d, sets };
   const built = await Bun.build({ entrypoints: [join(ROOT, "src/runner/main.ts")], target: "node", format: "esm", define: { SPINBENCH_DATA: JSON.stringify(data) } });
@@ -78,13 +78,13 @@ export function runnerDataFrom(dir: string): RunnerInput {
     const at = id === "1" ? join(dir, "v1") : dir;
     const puzzles = readFileSync(join(at, "public.jsonl"), "utf8").trim().split("\n").map((l): RunnerPuzzle => {
       const r = JSON.parse(l);
-      return { id: shortId(r.id), pieces: r.pieces, board: r.board, hold: r.hold, queue: r.queue, prompt: r.prompt, ...(r.moves ? { moves: r.moves } : {}) };
+      return { id: shortId(r.id), pieces: r.pieces, board: r.board, hold: r.hold, queue: r.queue, prompt: r.prompt, ...(r.moves ? { moves: r.moves } : {}), ...(r.split ? { split: r.split } : {}) };
     });
     const s = JSON.parse(readFileSync(join(at, "summary.json"), "utf8"));
     if (s.version !== id) throw new Error(`runner: ${at} holds version ${s.version}, not ${id}`);
     const leaderboard = [...s.leaderboard, ...(s.atMedium ?? []), ...(s.more ?? []), ...(s.greedy ? [{ name: "Greedy play (a simple bot)", ...s.greedy }] : [])].map((r: any) => {
       if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
-      return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
+      return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.heldOut ?? r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
     });
     return { s, set: { id, set: s.set as string, short: SHORT[id], puzzles, leaderboard } };
   });

@@ -13,6 +13,8 @@ export interface RunnerPuzzle {
   readonly prompt: string;
   /** Version 1.1 only: every legal move (src/types.ts BenchPuzzle). */
   readonly moves?: "all";
+  /** Version 1.1 only: free for training, or held out from it (src/versions.ts). */
+  readonly split?: "training" | "held-out";
 }
 export interface ReplyScore {
   readonly attack: number;

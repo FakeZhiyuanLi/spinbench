@@ -29,7 +29,7 @@ export interface RunnerSet {
   /** What every prompt starts with; a puzzle's own `prompt` is the rest. */
   readonly head: string;
   readonly puzzles: readonly RunnerPuzzle[];
-  /** The website's rows, on the same puzzles. */
+  /** The website's rows, on the same puzzles; on version 1.1 the attack on the held-out ones, which is what it ranks by. */
   readonly leaderboard: readonly { readonly name: string; readonly attack: number; /** Output tokens, thinking included; none for a program. */ readonly tokens?: number }[];
 }
 declare const SPINBENCH_DATA: RunnerData;
@@ -102,7 +102,8 @@ Instructions for people and agents: ${DATA.site}/agent.txt
 
 3. Your own harness
 
-   node spinbench.mjs prompts               the prompts, one JSON object per line: {id, prompt}
+   node spinbench.mjs prompts               the prompts, one JSON object per line: {id, prompt},
+                                            and split: "training" or "held-out"
         --open                              with pieces, board, hold and queue as data too
    node spinbench.mjs score FILE            score lines of {id, text, tokensOut}
                                             FILE can enter the leaderboard too (2.)
@@ -383,14 +384,17 @@ function report(where: string | null, answers: ReadonlyMap<string, AnswerLine>, 
   for (const r of rows) say(`${r.id.padEnd(wide)}  ${String(r.pieces).padStart(6)}  ${String(r.attack).padStart(6)}  ${r.problem ?? ""}`.trimEnd());
   say();
   const name = s?.model ?? "Your model";
+  const half = new Map(PUZZLES.map((p) => [p.id, p.split])), held = PUZZLES.some((p) => p.split);
   const attack = sum(rows.map((r) => r.attack)), full = rows.length === PUZZLES.length;
   if (full) {
     const ours = SET.leaderboard.length > 0;
-    say(`Attack sent on the ${PUZZLES.length} puzzles of SpinBench ${SET.id}, ${s ? "one reply each, " : ""}and the output tokens it took.${ours ? " SpinBench's own runs used no tools:" : ""}`);
+    say(`Attack sent on the ${held ? "100 held-out" : PUZZLES.length} puzzles of SpinBench ${SET.id}, ${s ? "one reply each, " : ""}and the output tokens it took${held ? " on all 200" : ""}.${ours ? " SpinBench's own runs used no tools:" : ""}`);
     // A total with replies left out would look cheaper than it was.
     const counts = rows.map((r) => tokensOf(answers.get(r.id)!)), tokens = counts.includes(null) ? undefined : sum(counts as number[]);
-    const table = [...SET.leaderboard, { name, attack, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
+    const score = held ? sum(rows.filter((r) => half.get(r.id) === "held-out").map((r) => r.attack)) : attack;
+    const table = [...SET.leaderboard, { name, attack: score, tokens, me: true }].sort((a, b) => b.attack - a.attack || Number("me" in b) - Number("me" in a));
     for (const r of table) say(`  ${String(r.attack).padStart(4)}  ${(r.tokens ? big(r.tokens) : "-").padStart(5)}  ${r.name}${"me" in r ? "  <- this run" : ""}`);
+    if (held) say(`Held out: ${score}. Training puzzles: ${attack - score}. All: ${attack}. The leaderboard ranks by the held-out ones, which nobody should train on.`);
     if (ours) say(s ? "  One try per puzzle, so small gaps mean little." : "  SpinBench's own runs had one try per puzzle, so small gaps mean little.");
   } else say(`Attack sent so far: ${attack} on ${rows.length} of the ${PUZZLES.length} puzzles of SpinBench ${SET.id}. Not comparable until all are answered.`);
   say(`Legal to the end: ${rows.filter((r) => !r.problem).length} of ${rows.length}.`);
@@ -473,7 +477,7 @@ async function api(path: string, o: { key?: string; method?: string; body?: stri
   return v;
 }
 
-interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number; readonly version?: string }
+interface Row { readonly id: number; readonly model: string; readonly method: string; readonly name: string; readonly date: string; readonly attack: number; readonly puzzles: number; readonly answered: number; readonly version?: string; readonly heldOut?: number }
 /** Where the keys of an entry are kept: in the run's folder, or beside the answers file. One line for each time it was entered, the key and what was sent. */
 const entryKey = (what: string): string => (existsSync(join(what, "answers.jsonl")) ? join(what, "entry-key.txt") : `${what}.key`);
 const savedKey = (what: string): { key: string; sent: string } | null => {
@@ -518,7 +522,7 @@ const sayCounts = (c: { answered: number; missing: number; listless: number }): 
   say(`${c.answered} answer${c.answered === 1 ? " is" : "s are"} ready.${c.missing ? ` ${c.missing} ${c.missing === 1 ? "is missing or empty: it scores" : "are missing or empty: they score"} 0.` : ""}`);
   if (c.listless) say(`${c.listless} ${c.listless === 1 ? "has" : "have"} no {"placements": ...} in the text and will score 0.`);
 };
-const sayRow = (e: Row) => say(`${e.version ? `SpinBench ${e.version}, ` : ""}#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.attack} attack, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
+const sayRow = (e: Row) => say(`${e.version ? `SpinBench ${e.version}, ` : ""}#${e.id}: ${e.model}, ${e.method}, by ${e.name}: ${e.heldOut === undefined ? `${e.attack} attack` : `${e.heldOut} held-out attack, ${e.attack} on all`}, ${e.answered} of ${e.puzzles} answered, ${e.date}`);
 
 /** Checks the answers, or enters them. */
 async function enter(what: string, opt: Map<string, string>): Promise<void> {
@@ -615,7 +619,7 @@ export async function main(argv: string[]): Promise<void> {
     case "prompts": {
       none(); only("open", "set");
       use(asked(opt) ?? SET);
-      for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), prompt: p.prompt }));
+      for (const p of PUZZLES) say(JSON.stringify({ id: p.id, ...(opt.has("open") ? { pieces: p.pieces, board: p.board.map((r) => r.replace(/[^.]/g, "#")), hold: p.hold, queue: p.queue } : {}), ...(p.split ? { split: p.split } : {}), prompt: p.prompt }));
       return;
     }
     case "enter": only("model", "method", "name", "final", "incomplete", "no-llm", "github", "social", "website", "email"); return await enter(one("DIR-or-FILE --name YOU"), opt);

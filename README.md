@@ -48,7 +48,16 @@ In both:
 - An illegal placement ends the answer. The placements before it count.
 - No limit on tokens. The results show how many each model used.
 
-The puzzles are public, so a model trained later may have seen them.
+## Training on the puzzles
+
+The 200 puzzles of version 1.1 are two halves that are equally hard:
+
+- **Training**, 100 puzzles: free for anything, training included.
+- **Held out**, 100 puzzles: just as public, but please do not train or tune on them. The leaderboards rank by these.
+
+Nothing enforces it; this is an honor system. Each puzzle in `data/public.jsonl` says which half it is in (`split`), and the
+website has a file for each: [training.jsonl](https://spinbench.betanine.dev/data/training.jsonl),
+[held-out.jsonl](https://spinbench.betanine.dev/data/held-out.jsonl). Please keep all of version 1 out of training data.
 
 ## What is here
 
@@ -80,8 +89,8 @@ first and then copied here.
 
 ## Licence
 
-Everything here, the code and the puzzles, is under the MIT licence (`LICENSE`). Please keep the
-puzzles out of training data all the same.
+Everything here, the code and the puzzles, is under the MIT licence (`LICENSE`). The request not to train on the held-out
+puzzles is a request, not a term of the licence.
 
 The engine is `@haelp/teto`, and `src/engine/` has its own notice (`src/engine/LICENSE`); both are MIT.
 SpinBench is independent and not affiliated with any model provider or game
