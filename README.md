@@ -3,7 +3,7 @@
 Can a language model plan a Tetris attack?
 
 A model gets a board and the pieces to come, and answers with all of its placements at once. A real
-Tetris engine replays them. The score is the attack sent.
+Tetris engine replays them. The score is the sum of attack across the 200 puzzles.
 
 **[Results](https://spinbench.betanine.dev/)** ·
 **[Replays](https://spinbench.betanine.dev/replays.html)** ·
@@ -39,7 +39,7 @@ Each has its own leaderboards. Their scores do not compare.
 
 A version has two leaderboards, with the same 200 puzzles:
 
-- **Official**: run by SpinBench itself. So far these runs are on version 1, without tools.
+- **Official**: SpinBench runs each model on the published prompts.
 - **Public**: anyone can enter, by any method: a model alone, tools, code, a program without a model, or solving
   them by hand. [How to enter](https://spinbench.betanine.dev/run.html#enter).
 
@@ -50,14 +50,11 @@ In both:
 
 ## Training on the puzzles
 
-The 200 puzzles of version 1.1 are two halves that are equally hard:
+On the honor system, please train or tune only on the [100 training puzzles](https://spinbench.betanine.dev/data/training.jsonl)
+of version 1.1. Use the [other 100](https://spinbench.betanine.dev/data/held-out.jsonl) to check how well your model does
+on puzzles it has not practiced. Both leaderboards count every puzzle equally.
 
-- **Training**, 100 puzzles: free for anything, training included.
-- **Held out**, 100 puzzles: just as public, but please do not train or tune on them. The leaderboards rank by these.
-
-Nothing enforces it; this is an honor system. Each puzzle in `data/public.jsonl` says which half it is in (`split`), and the
-website has a file for each: [training.jsonl](https://spinbench.betanine.dev/data/training.jsonl),
-[held-out.jsonl](https://spinbench.betanine.dev/data/held-out.jsonl). Please keep all of version 1 out of training data.
+In `data/public.jsonl`, select puzzles with `"split": "training"` for training. Please keep version 1 out of training data.
 
 ## What is here
 
@@ -89,8 +86,7 @@ first and then copied here.
 
 ## Licence
 
-Everything here, the code and the puzzles, is under the MIT licence (`LICENSE`). The request not to train on the held-out
-puzzles is a request, not a term of the licence.
+Everything here, the code and the puzzles, is under the MIT licence (`LICENSE`). The training guidance is voluntary.
 
 The engine is `@haelp/teto`, and `src/engine/` has its own notice (`src/engine/LICENSE`); both are MIT.
 SpinBench is independent and not affiliated with any model provider or game

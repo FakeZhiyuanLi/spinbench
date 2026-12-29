@@ -34,6 +34,14 @@ test("holds 200 puzzles for each version, each with its own prompt", () => {
   expect(eleven.puzzles.every((p) => p.moves === "all" && p.prompt.includes("rules v1.1"))).toBe(true);
 });
 
+test("training labels do not change the scores in the runner", () => {
+  expect(eleven.puzzles.filter((p) => p.split === "training")).toHaveLength(100);
+  expect(eleven.puzzles.filter((p) => p.split === "held-out")).toHaveLength(100);
+  const summary = JSON.parse(readFileSync(join(PUBLIC_DATA, "summary.json"), "utf8"));
+  const totals = summary.leaderboard.map((r: { attack: number }) => r.attack);
+  expect(eleven.leaderboard.map((r) => r.attack)).toEqual(totals);
+});
+
 test("in version 1.1 a piece stops on its way down and slides under a roof", () => {
   const board = ["GGG..GGGGG", "GGG..GGGGG", "GGG..GGGGG", "..........", "..........", "GGG..GGGGG"];
   const p = { ...eleven.puzzles[0]!, board, queue: ["O", "I"] as const, pieces: 2 };

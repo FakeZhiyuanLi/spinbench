@@ -84,7 +84,7 @@ export function runnerDataFrom(dir: string): RunnerInput {
     if (s.version !== id) throw new Error(`runner: ${at} holds version ${s.version}, not ${id}`);
     const leaderboard = [...s.leaderboard, ...(s.atMedium ?? []), ...(s.more ?? []), ...(s.greedy ? [{ name: "Greedy play (a simple bot)", ...s.greedy }] : [])].map((r: any) => {
       if (r.puzzles !== puzzles.length) throw new Error("runner: a leaderboard row over other puzzles");
-      return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.heldOut ?? r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
+      return { name: r.effort ? `${r.name}, ${r.effort}` : r.name, attack: r.attack, ...(r.tokens ? { tokens: r.tokens } : {}) };
     });
     return { s, set: { id, set: s.set as string, short: SHORT[id], puzzles, leaderboard } };
   });
