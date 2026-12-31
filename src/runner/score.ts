@@ -11,9 +11,10 @@ export interface RunnerPuzzle {
   readonly hold: BenchPuzzle["hold"];
   readonly queue: BenchPuzzle["queue"];
   readonly prompt: string;
-  /** Version 1.1 only: every legal move (src/types.ts BenchPuzzle). */
+  /** 1.1 and later: every legal move (src/types.ts BenchPuzzle). */
   readonly moves?: "all";
-  /** Version 1.1 only: free for training, or held out from it (src/versions.ts). */
+  readonly scoring?: BenchPuzzle["scoring"];
+  /** Versions 1.1 and 1.2, training or evaluation (src/versions.ts). */
   readonly split?: "training" | "held-out";
 }
 export interface ReplyScore {

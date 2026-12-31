@@ -7,7 +7,7 @@ import { buildRunner, PUBLIC_DATA, runnerDataFrom } from "../scripts/build-runne
 import { scoreReply } from "../src/runner/score";
 
 const both = runnerDataFrom(PUBLIC_DATA);
-const [eleven, data] = [both.sets[0]!, both.sets[1]!];
+const eleven = both.sets.find(s=>s.id==="1.1")!, data = both.sets.find(s=>s.id==="1")!, twelve = both.sets.find(s=>s.id==="1.2")!;
 const dir = mkdtempSync(join(tmpdir(), "spinbench-test-"));
 const file = join(dir, "spinbench.mjs");
 beforeAll(async () => writeFileSync(file, await buildRunner(both)));
@@ -27,17 +27,19 @@ const reply = (placements: unknown) => `My plan:\n\n\`\`\`json\n${JSON.stringify
 const puzzle = data.puzzles.find((p) => p.id === "T1-008")!;
 
 test("holds 200 puzzles for each version, each with its own prompt", () => {
-  for (const set of [eleven, data]) {
+  for (const set of [eleven, data, twelve]) {
     expect(new Set(set.puzzles.map((p) => p.id)).size).toBe(200);
     expect(new Set(set.puzzles.map((p) => p.prompt)).size).toBe(200);
   }
+  expect(twelve.puzzles.filter(p=>p.split==="training")).toHaveLength(100);
+  expect(twelve.puzzles.every(p=>p.moves==="all" && p.scoring==="flat-b2b" && p.prompt.includes("rules v1.2"))).toBe(true);
   expect(eleven.puzzles.every((p) => p.moves === "all" && p.prompt.includes("rules v1.1"))).toBe(true);
 });
 
 test("training labels do not change the scores in the runner", () => {
   expect(eleven.puzzles.filter((p) => p.split === "training")).toHaveLength(100);
   expect(eleven.puzzles.filter((p) => p.split === "held-out")).toHaveLength(100);
-  const summary = JSON.parse(readFileSync(join(PUBLIC_DATA, "summary.json"), "utf8"));
+  const summary = JSON.parse(readFileSync(join(PUBLIC_DATA, "v1.1", "summary.json"), "utf8"));
   const totals = summary.leaderboard.map((r: { attack: number }) => r.attack);
   expect(eleven.leaderboard.map((r) => r.attack)).toEqual(totals);
 });
@@ -59,7 +61,7 @@ test("counts the attack of a legal line, and only the legal start of an illegal 
 });
 
 test("the built file gives the prompts and scores a file of answers", () => {
-  expect(cli("prompts").out.trim().split("\n").every((l) => JSON.parse(l).id.startsWith("v11-"))).toBe(true);
+  expect(cli("prompts").out.trim().split("\n").every((l) => JSON.parse(l).id.startsWith("v12-"))).toBe(true);
   const prompts = cli("prompts", "--set", "1").out.trim().split("\n").map((l) => JSON.parse(l));
   expect(prompts).toHaveLength(200);
   expect(prompts.find((p) => p.id === puzzle.id).prompt).toBe(puzzle.prompt);

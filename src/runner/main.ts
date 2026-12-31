@@ -21,7 +21,7 @@ export interface RunnerData {
   readonly sets: readonly RunnerSet[];
 }
 export interface RunnerSet {
-  readonly id: "1.1" | "1";
+  readonly id: "1.2" | "1.1" | "1";
   /** Which puzzles these are. An older set had others. */
   readonly set: string;
   /** The puzzles of up to this many pieces are the short ones, which take fewer tokens. */
@@ -65,7 +65,7 @@ Instructions for people and agents: ${DATA.site}/agent.txt
    node spinbench.mjs run --api claude-code --model MODEL       your Claude Code login, tools off
    node spinbench.mjs run --cmd "COMMAND" --model NAME          prompt on stdin, reply on stdout
 
-   --set 1          version 1 of the benchmark. Without it, version ${DATA.sets[0]!.id}. A folder keeps its version, so
+   --set VERSION    Choose 1, 1.1 or 1.2. Without it, version ${DATA.sets[0]!.id}. A folder keeps its version, so
                     the other commands need it only for "prompts"
    --limit N        stop at N puzzles in all; a later run continues from there
    --effort LEVEL   reasoning effort, passed on as it is (default: the provider's)
@@ -108,7 +108,7 @@ Instructions for people and agents: ${DATA.site}/agent.txt
    node spinbench.mjs score FILE            score lines of {id, text, tokensOut}
                                             FILE can enter the leaderboard too (2.)
 
-   The score is the sum of attack across the 200 puzzles. For version 1.1, please train or tune
+   The score is the sum of attack across the 200 puzzles. For versions 1.1 and 1.2, please train or tune
    only on the 100 marked "training". This works on the honor system.
 `;
 
@@ -456,7 +456,7 @@ function score(what: string): void {
   if (!isDir) useSetFor([...answers.keys()]);
   const known = new Set(PUZZLES.map((p) => p.id));
   const odd = [...answers.keys()].filter((id) => !known.has(id));
-  if (odd.length) throw new Stop(`not puzzle ids of version ${SET.id}: ${odd.slice(0, 5).join(", ")}${odd.length > 5 ? " ..." : ""}. ${SET.id === "1" ? "The puzzles changed on 26 December 2026" : "One file is for one version"}: for the ones in use, see "node spinbench.mjs prompts${SET.id === "1" ? " --set 1" : ""}"`);
+  if (odd.length) throw new Stop(`not puzzle ids of version ${SET.id}: ${odd.slice(0, 5).join(", ")}${odd.length > 5 ? " ..." : ""}. ${SET.id === "1" ? "The puzzles changed on 26 December 2026" : "One file is for one version"}: for the ones in use, see "node spinbench.mjs prompts --set ${SET.id}"`);
   report(isDir ? resolve(what) : null, answers, set);
 }
 
@@ -564,7 +564,7 @@ async function enter(what: string, opt: Map<string, string>): Promise<void> {
     throw e;
   }
   sayRow(got.entry);
-  say(`Listed at ${DATA.site}/${SET.id === "1" ? "v1/" : ""}#public. The key that can change or remove it is in ${keyFile}.`);
+  say(`Listed at ${DATA.site}/${SET.id === DATA.sets[0]!.id ? "" : "v" + SET.id + "/"}#public. The key that can change or remove it is in ${keyFile}.`);
 }
 
 /** Changes the entry of a folder or file: its answers as they are now, and what the options say. */

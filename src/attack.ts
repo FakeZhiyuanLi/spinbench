@@ -2,10 +2,12 @@
  * The attack rules, written out so they can be shown to a model and checked
  * against the engine. Mirrors @haelp/teto 4.2.7 `garbageCalcV2` under
  * the config in src/engine (spinBonuses all-mini+, comboTable multiplier,
- * b2b chaining on / charging off, no target bonus, perfect clear +10, round
+ * B2B chaining in 1 and 1.1, flat +1 in 1.2, charging off in all three,
+ * no target bonus, perfect clear +10, round
  * down). scripts/gate.ts proves it equals the engine on every reference step.
  */
 
+export type Scoring = "flat-b2b";
 export type Spin = "none" | "mini" | "normal";
 
 /** Base attack before bonuses. All non-T spins are minis under all-mini+. */
@@ -22,8 +24,9 @@ export function baseAttack(lines: number, spin: Spin): number {
 }
 
 /** Bonus added for a B2B chain value k >= 1 (k = difficult clears in a row before this one). */
-export function b2bBonus(k: number): number {
+export function b2bBonus(k: number, scoring?: Scoring): number {
   if (k <= 0) return 0;
+  if (scoring === "flat-b2b") return 1;
   const l = Math.log1p(0.8 * k);
   return Math.floor(1 + l) + (k === 1 ? 0 : (1 + (l % 1)) / 3);
 }
@@ -49,10 +52,10 @@ export interface LockFacts {
 }
 
 /** Attack sent by one lock. */
-export function attackOf(f: LockFacts): number {
+export function attackOf(f: LockFacts, scoring?: Scoring): number {
   if (f.lines === 0) return 0;
   let g = baseAttack(f.lines, f.spin);
-  if (f.b2b > 0) g += b2bBonus(f.b2b);
+  if (f.b2b > 0 && (!scoring || isDifficult(f.lines, f.spin))) g += b2bBonus(f.b2b, scoring);
   if (f.combo > 0) {
     g *= comboMultiplier(f.combo);
     if (f.combo > 1) g = Math.max(comboFloor(f.combo), g);

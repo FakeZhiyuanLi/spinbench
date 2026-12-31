@@ -1,3 +1,4 @@
+import type { Scoring } from "./attack";
 import type { ClearName, Mino, RowCode } from "./engine";
 
 /**
@@ -23,6 +24,8 @@ export interface BenchPuzzle {
    * above the field. Without it a soft drop falls to rest and a piece starts inside the field, as in version 1.
    */
   readonly moves?: "all";
+  /** Explicit opt-in. Omitting this preserves the chaining bonus of 1 and 1.1. */
+  readonly scoring?: Scoring;
 }
 
 export type { ClearName, Mino, RowCode };

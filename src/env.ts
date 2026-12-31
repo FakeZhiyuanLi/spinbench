@@ -119,6 +119,12 @@ export class Session {
       this.handling,
     );
     this.engine = made.engine;
+    // Apply the rule before any route is tried. The planner compares garbage
+    // sent along alternative paths to the same four cells, including spins.
+    if (puzzle.scoring !== undefined) {
+      if (puzzle.scoring !== "flat-b2b" || !this.all) throw new Error("Invalid puzzle rules");
+      this.engine.b2b = { chaining: false, charging: false };
+    }
     this.ledger = made.ledger;
     this.engine.events.on("falling.lock", (lock) => {
       this.lastLock = lock;
